@@ -2,8 +2,9 @@
 
 use assert_cmd::prelude::*;
 use assert_fs::prelude::*;
+use cmprss::{CmprssInput, Compressor, Zip, utils::ReadWrapper};
 use predicates::prelude::*;
-use std::process::Command;
+use std::{io::Cursor, process::Command};
 
 mod common;
 use common::*;
@@ -34,7 +35,7 @@ mod list {
         Ok(())
     }
 
-    /// `cmprss --list archive.zip` enumerates file names via ZipArchive.
+    /// ZIP listing enumerates paths from disk and accepts valid reader input.
     #[test]
     fn zip_archive() -> Result<(), Box<dyn std::error::Error>> {
         let working_dir = create_working_dir()?;
@@ -54,6 +55,11 @@ mod list {
             .success()
             .stdout(predicate::str::contains("first.txt"))
             .stdout(predicate::str::contains("second.txt"));
+
+        let reader = |bytes| CmprssInput::Reader(ReadWrapper(Box::new(Cursor::new(bytes))));
+        let zip = Zip::default();
+        zip.list(reader(std::fs::read(working_dir.child("out.zip").path())?))?;
+        assert!(zip.list(reader(Vec::new())).is_err());
         Ok(())
     }
 
