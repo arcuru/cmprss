@@ -11,7 +11,7 @@ A compression multi-tool for the command line.
 Replace `tar` with something you can remember.
 [Relevant XKCD](https://xkcd.com/1168/).
 
-All compression libraries are statically compiled in, so no runtime dependencies required.
+The default build includes these formats; you don't need separate compressor programs:
 
 Currently supports:
 
@@ -28,7 +28,7 @@ Currently supports:
 
 ## Install
 
-Installation is available through source code and cargo. `cargo install cmprss` will install the latest version.
+For the released CLI, run `cargo install cmprss`. This README describes the repository version; to install that CLI from a checkout, run `cargo install --path .`.
 
 For Nix users, the repository contains a flake and an overlay. `nix run github:arcuru/cmprss`
 
@@ -60,69 +60,65 @@ cmprss completions fish | source
 
 ## Usage
 
-The primary goal is to infer behavior based on the input, so that you don't need to remember esoteric CLI arguments.
 
-`cmprss` supports being very explicit about the inputs and outputs for scripting, but will also behave intelligently when you leave out info.
+`cmprss` supports being very explicit about the inputs and outputs for scripting, but will also try to behave intelligently when you leave out info.
 
 All commands read from left to right, input is always either piped from `stdin` or the first filename(s) specified, and output is either `stdout` or the last filename/directory.
 
-The easiest way to understand is to look at some examples
-
-Compress a file with gzip
+The easiest way to understand is to look at some examples.
 
 ```bash
-cmprss file.txt file.txt.gz
+cmprss file.txt file.txt.gz       # compress with gzip
+cmprss file.txt.gz restored.txt   # extract to a file
+cmprss file.txt.gz > streamed.txt # extract to stdout
 ```
 
-Compress 2 files into a tar archive
+If neither name identifies a format, specify it. For example, `cmprss file.txt backup` can't choose a codec; `cmprss gzip file.txt backup` writes gzip data even though `backup` has no extension. Read it back with `cmprss gzip -e backup -o unpacked.txt`.
+
+### Inputs and destinations
 
 ```bash
-cmprss file1.txt file2.txt archive.tar
+cmprss file.xz < file.txt          # output extension selects xz
+cmprss xz -e < file.xz > copy.txt  # no filenames: select xz explicitly
 ```
 
-Compress stdin with xz
+With stdin and an extensionless output name, a codec alone selects extraction. To **compress** in that case, use `cmprss gzip --compress -o compressed < file.txt`.
+
+### Directories and archives
+
+Use a container to pack several paths or a directory tree. Here `notes/` contains `draft.txt`:
 
 ```bash
-cat file.txt | cmprss file.xz
+cmprss notes photo.jpg bundle.tar
+cmprss --list bundle.tar
+cmprss -e bundle.tar unpacked      # unpacked/notes/draft.txt and unpacked/photo.jpg
 ```
 
-Extract a tar archive to the current directory
+If you omit `bundle.tar`, specify the format: `cmprss tar notes photo.jpg` at a terminal names the archive after its first input (`notes.tar`). To add entries to an existing tar or zip, put the new paths first and the archive last:
 
 ```bash
-cmprss archive.tar
+cmprss tar --append new_file.txt bundle.tar
+cmprss zip --append new_file.txt extra_dir/ archive.zip
 ```
 
-Extract an xz compressed file
-
-```bash
-cmprss file.xz file.txt
-```
-
-Extract a gzip compressed file to stdout
-
-```bash
-cmprss file.txt.gz > file.txt
-```
+`--append` doesn't work for stream codecs, 7z or compound formats like `tar.gz`.
 
 ### Multi-level Compression
 
-`cmprss` supports multi-level archives like `.tar.gz`, `.tar.xz`, or `.zstd.bz2` directly:
+Extensions run from the inside out: `.tar.gz` packs the paths with tar, then compresses the archive with gzip. A container can only be the innermost layer. Use tar for this round trip: zip and 7z extraction need seekable input and won't unpack directly through an outer codec. You can also stack stream codecs, for example `.gz.xz` for a single file... you probably shouldn't do that but I won't tell you what to do.
 
 ```bash
-# Compress a directory to a tar.gz file
-cmprss directory out.tar.gz
-
-# Extract a tar.xz file to a directory
-cmprss --extract archive.tar.xz output_dir
-
-# Gzip an existing tar archive
-cmprss archive.tar archive.tar.gz
-
-# Extract just the xz layer
-cmprss archive.tar.xz archive.tar
+cmprss notes notes.tar.gz
+cmprss -e notes.tar.gz restored    # restored/notes/draft.txt
 ```
 
-The common compound shortcut extensions also work and behave identically to their long forms:
+To add or strip **just the outer layer** of an existing archive, keep the same basename on both sides. These commands wrap `bundle.tar` in gzip, then recover the original tar bytes without unpacking them:
+
+```bash
+cmprss bundle.tar bundle.tar.gz
+mkdir raw
+cmprss bundle.tar.gz raw/bundle.tar
+```
 
 | Shortcut       | Equivalent to |
 | -------------- | ------------- |
@@ -131,116 +127,50 @@ The common compound shortcut extensions also work and behave identically to thei
 | `.txz`         | `.tar.xz`     |
 | `.tzst`        | `.tar.zst`    |
 
-You can also pass a compound format as the leading argument (like the `tar` subcommand) to make it explicit, without writing out a target filename:
+A leading compound format works too: `cmprss tgz notes` writes `notes.tgz` at a terminal, provided `tgz` isn't an existing path. To pass an archive between commands without an intermediate file:
 
 ```bash
-# Compress a directory to directory.tar.gz
-cmprss tar.gz directory
-
-# Same, using the shortcut form
-cmprss tgz directory out.tgz
-```
-
-Pipes can still be used if preferred:
-
-```bash
-cmprss tar dir | cmprss gz | cmprss gz -e | cmprss tar -e
-```
-
-### Examples of Explicit Behavior
-
-All these examples will work with _any_ of the supported compression formats, provided that they support the input/output formats.
-
-If output filenames are left out, `cmprss` will try to infer the filename based on the compression type.
-
-Compress a file/directory to a `tar` archive:
-
-```bash
-cmprss tar filename # outputs to filename.tar
-cmprss tar filename my_preferred_output_name.tar
-```
-
-Compress 2 files/directories into a `tar` archive:
-
-```bash
-cmprss tar dir_1/ dir_2/ combined.tar
-cmprss tar file_1.txt file_2.txt # outputs to file_1.txt.tar
-```
-
-Extract a `tar` archive:
-
-```bash
-cmprss tar --extract archive.tar # extracts to the current directory
-cmprss tar -e archive.tar custom_output_directory
-```
-
-Append new entries to an existing `tar` or `zip` archive:
-
-```bash
-cmprss tar --append new_file.txt archive.tar
-cmprss zip -a new_file.txt extra_dir/ archive.zip
-```
-
-`--append` only works for container formats that can grow in place. Stream codecs (gzip, xz, …) and compound pipelines like `tar.gz` have no way to append without rewriting the whole archive, so they error instead of silently doing the wrong thing.
-
-`cmprss` will detect if `stdin` or `stdout` is a pipe, and use those for I/O where it makes sense.
-
-Create and extract a `tar.gz` archive with pipes:
-
-```bash
-cmprss tar directory | cmprss gzip > directory.tar.gz
-cmprss gzip --extract directory.tar.gz | cmprss tar -e new_directory
-
-# Or a full roundtrip in one line
-cmprss tar directory_1/ directory_2/ | cmprss gzip | cmprss gzip -e | cmprss tar -e new_directory
+cmprss tar notes | cmprss gzip | cmprss gzip -e | cmprss tar -e -o from_pipe
 ```
 
 ## Using as a library
 
-`cmprss` is published to crates.io as both a binary and a library. The same codecs, the streaming traits, and the pipeline composer the CLI uses are all available to other Rust code:
+The [0.4.0 package on crates.io](https://crates.io/crates/cmprss/0.4.0) contains the CLI, not a library target. To use the library from this repository, point Cargo at your checkout. For a project next to a checkout named `cmprss`, this enables just the two formats used below:
 
 ```toml
 [dependencies]
-cmprss = "0.4"
+cmprss = { path = "../cmprss", default-features = false, features = ["gzip", "tar"] }
 ```
 
-The most common patterns:
+With `input.txt` and `my_dir/` in the working directory:
 
 ```rust
 use cmprss::{CmprssInput, CmprssOutput, Compressor, Gzip, Pipeline};
 
-// Single codec — set whichever fields you care about, default the rest.
-let gz = Gzip { compression_level: 9, ..Gzip::default() };
-gz.compress(
-    CmprssInput::Path(vec!["input.txt".into()]),
-    CmprssOutput::Path("input.txt.gz".into()),
-)?;
+fn main() -> cmprss::Result {
+    let gz = Gzip { compression_level: 9, ..Gzip::default() };
+    gz.compress(
+        CmprssInput::Path(vec!["input.txt".into()]),
+        CmprssOutput::Path("input.txt.gz".into()),
+    )?;
 
-// Compound formats from a string (same lookup the CLI uses).
-let pipeline = Pipeline::from_format_str("tar.gz").expect("known format");
-pipeline.compress(
-    CmprssInput::Path(vec!["my_dir".into()]),
-    CmprssOutput::Path("my_dir.tar.gz".into()),
-)?;
+    let pipeline = Pipeline::from_format_str("tar.gz").expect("tar and gzip enabled");
+    pipeline.compress(
+        CmprssInput::Path(vec!["my_dir".into()]),
+        CmprssOutput::Path("my_dir.tar.gz".into()),
+    )
+}
 ```
-
-Worked runnables for each pattern live under [`examples/`](./examples/) and run via `cargo run --example <name>`. The full API is documented at <https://docs.rs/cmprss>.
 
 ### Cargo features
 
-Each codec is gated behind a feature of the same name (`gzip`, `xz`, `bzip2`, `zstd`, `lz4`, `brotli`, `snappy`, `lzma`, `tar`, `zip`, `sevenz`). The aggregate `full` feature enables them all. Disable default features and opt back in to a subset to shrink the dependency tree:
+The default features are `cli` and `full`. Use `full` for every codec, or enable individual features: `brotli`, `bzip2`, `gzip`, `lz4`, `lzma`, `snappy`, `xz`, `zstd`, `tar`, `zip`, `sevenz`. With defaults off and no codecs selected, none are registered. A format string returns `None` if it needs a disabled codec. The binary, clap argument types, and `job` module require `cli`; the example above uses none of them.
 
-```toml
-cmprss = { version = "0.4", default-features = false, features = ["gzip", "tar"] }
+See [`examples/`](./examples/) for the single-codec, parsed-pipeline and manual-pipeline versions. From the checkout, run `cargo doc --open --lib` for the API, or try an example with a real input file:
+
+```bash
+cargo run --no-default-features --features gzip --example compress_file -- input.txt output.gz
 ```
-
-The entire CLI surface (clap-derived `XArgs` structs, `X::new(args)` constructors, `CommonArgs`, `LevelArgs`, the `job` dispatch module, and the `clap` / `clap_complete` / `clap_mangen` deps that back them) lives behind a `cli` feature, on by default. Library consumers who don't want clap in their tree can drop it:
-
-```toml
-cmprss = { version = "0.4", default-features = false, features = ["full"] }
-```
-
-Construct codecs via `Default::default()` plus the public fields on each codec struct — the integration tests under `tests/` and the runnables under `examples/` show both styles.
 
 ## Contributing
 
