@@ -7,7 +7,7 @@
 //! Two trait surfaces matter to most users:
 //!
 //! * [`Compressor`] is the high-level "compress this input into this output"
-//!   interface implemented by every codec ([`Gzip`], [`Xz`], [`Zstd`], …)
+//!   interface implemented by each enabled codec (`Gzip`, `Xz`, `Zstd`, …)
 //!   and by [`Pipeline`] for compound formats like `.tar.gz`.
 //! * [`StreamCodec`] is the lower-level decorator interface. Single-stream
 //!   codecs (gzip, xz, bzip2, zstd, lz4, brotli, snappy, lzma) implement it
@@ -78,18 +78,18 @@
 //! ```
 //!
 //! Worked examples for each of these patterns live under the crate's
-//! `examples/` directory and run via `cargo run --example <name>`.
+//! `examples/` directory; each example lists its command and input arguments.
 //!
 //! # Features
 //!
 //! Each codec is gated behind a Cargo feature of the same name (`gzip`, `xz`,
 //! `bzip2`, `zstd`, `lz4`, `brotli`, `snappy`, `lzma`, `tar`, `zip`,
-//! `sevenz`). The aggregate `full` feature enables them all and is the
-//! default. Disable default features and opt back in to a subset to shrink
-//! the dependency tree:
+//! `sevenz`). The aggregate `full` feature enables them all and is
+//! enabled by default along with `cli`. To use only tar and gzip, depend on
+//! the source checkout (the crates.io 0.4.0 package has no library target):
 //!
 //! ```toml
-//! cmprss = { version = "0.4", default-features = false, features = ["gzip", "tar"] }
+//! cmprss = { path = "../cmprss", default-features = false, features = ["gzip", "tar"] }
 //! ```
 //!
 //! The CLI surface (clap-derived `XArgs` structs, `X::new(args)`
