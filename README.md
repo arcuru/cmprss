@@ -60,7 +60,6 @@ cmprss completions fish | source
 
 ## Usage
 
-
 `cmprss` supports being very explicit about the inputs and outputs for scripting, but will also try to behave intelligently when you leave out info.
 
 All commands read from left to right, input is always either piped from `stdin` or the first filename(s) specified, and output is either `stdout` or the last filename/directory.
