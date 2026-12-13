@@ -84,6 +84,8 @@ cmprss xz -e < file.xz > copy.txt  # no filenames: select xz explicitly
 
 With stdin and an extensionless output name, a codec alone selects extraction. To **compress** in that case, use `cmprss gzip --compress -o compressed < file.txt`.
 
+When extracting a gzip, bzip2, or xz file to a byte stream, cmprss reads through EOF and writes every member in order. Xz allows zero padding between streams and at EOF, in multiples of four bytes. Invalid padding, trailing junk, and corrupt or truncated members cause an error. Output may already contain decoded bytes when extraction fails.
+
 ### Directories and archives
 
 Use a container to pack several paths or a directory tree. Here `notes/` contains `draft.txt`:

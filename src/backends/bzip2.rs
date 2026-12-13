@@ -102,7 +102,7 @@ impl StreamCodec for Bzip2 {
     }
 
     fn decoder(&self, inner: Box<dyn Read + Send>) -> io::Result<Box<dyn Read + Send>> {
-        Ok(Box::new(bzip2::read::BzDecoder::new(inner)))
+        Ok(Box::new(bzip2::read::MultiBzDecoder::new(inner)))
     }
 }
 
