@@ -1,4 +1,4 @@
-use super::containers::total_input_bytes;
+use super::containers::{spool_archive, total_input_bytes};
 use crate::progress::{OutputTarget, ProgressArgs, ProgressReader, create_progress_bar};
 use crate::utils::{
     CmprssInput, CmprssOutput, CompressionLevelValidator, Compressor, DefaultCompressionValidator,
@@ -200,33 +200,19 @@ impl Compressor for Zip {
                     bail!("zip extraction output must be a directory");
                 }
 
-                match input {
+                let (file, size) = match input {
                     CmprssInput::Path(paths) => {
                         if paths.len() != 1 {
                             bail!("zip extraction expects exactly one archive file");
                         }
                         let file = File::open(&paths[0])?;
                         let size = file.metadata()?.len();
-                        self.extract_seekable(file, size, out_dir)
+                        (file, size)
                     }
-                    CmprssInput::Pipe(mut pipe) => {
-                        // Create a temporary file to store the zip content
-                        let mut temp_file = tempfile()?;
-
-                        // Copy from pipe to temporary file
-                        io::copy(&mut pipe, &mut temp_file)?;
-
-                        // Reset the file position to the beginning
-                        temp_file.seek(SeekFrom::Start(0))?;
-                        let size = temp_file.metadata()?.len();
-                        self.extract_seekable(temp_file, size, out_dir)
-                    }
-                    CmprssInput::Reader(_) => {
-                        bail!(
-                            "zip extraction does not accept an in-memory reader input (requires seekable input)"
-                        )
-                    }
-                }
+                    CmprssInput::Pipe(pipe) => spool_archive(pipe)?,
+                    CmprssInput::Reader(reader) => spool_archive(reader)?,
+                };
+                self.extract_seekable(file, size, out_dir)
             }
             CmprssOutput::Pipe(_) => bail!("zip extraction to stdout is not supported"),
             CmprssOutput::Writer(mut writer) => match input {

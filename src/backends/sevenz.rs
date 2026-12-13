@@ -1,4 +1,4 @@
-use super::containers::total_input_bytes;
+use super::containers::{spool_archive, total_input_bytes};
 use crate::progress::{OutputTarget, ProgressArgs, ProgressReader, create_progress_bar};
 use crate::utils::{
     CmprssInput, CmprssOutput, CompressionLevelValidator, Compressor, DefaultCompressionValidator,
@@ -169,28 +169,19 @@ impl Compressor for SevenZ {
                     bail!("7z extraction output must be a directory");
                 }
 
-                match input {
+                let (file, size) = match input {
                     CmprssInput::Path(paths) => {
                         if paths.len() != 1 {
                             bail!("7z extraction expects exactly one archive file");
                         }
                         let file = File::open(&paths[0])?;
                         let size = file.metadata()?.len();
-                        self.decompress_seekable(file, size, out_dir)
+                        (file, size)
                     }
-                    CmprssInput::Pipe(mut pipe) => {
-                        let mut temp_file = tempfile()?;
-                        io::copy(&mut pipe, &mut temp_file)?;
-                        temp_file.seek(SeekFrom::Start(0))?;
-                        let size = temp_file.metadata()?.len();
-                        self.decompress_seekable(temp_file, size, out_dir)
-                    }
-                    CmprssInput::Reader(_) => {
-                        bail!(
-                            "7z extraction does not accept an in-memory reader input (requires seekable input)"
-                        )
-                    }
-                }
+                    CmprssInput::Pipe(pipe) => spool_archive(pipe)?,
+                    CmprssInput::Reader(reader) => spool_archive(reader)?,
+                };
+                self.decompress_seekable(file, size, out_dir)
             }
             CmprssOutput::Pipe(_) => bail!("7z extraction to stdout is not supported"),
             CmprssOutput::Writer(mut writer) => match input {

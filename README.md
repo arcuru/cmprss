@@ -105,12 +105,18 @@ cmprss zip --append new_file.txt extra_dir/ archive.zip
 
 ### Multi-level Compression
 
-Extensions run from the inside out: `.tar.gz` packs the paths with tar, then compresses the archive with gzip. A container can only be the innermost layer. Use tar for this round trip: zip and 7z extraction need seekable input and won't unpack directly through an outer codec. You can also stack stream codecs, for example `.gz.xz` for a single file... you probably shouldn't do that but I won't tell you what to do.
+Extensions run from the inside out: `.tar.gz` packs the paths with tar, then compresses the archive with gzip. A container can only be the innermost layer. You can also stack stream codecs, for example `.gz.xz` for a single file... you probably shouldn't do that but I won't tell you what to do.
 
 ```bash
 cmprss notes notes.tar.gz
 cmprss -e notes.tar.gz restored    # restored/notes/draft.txt
+cmprss notes notes.zip.gz
+cmprss -e notes.zip.gz restored-zip
+cmprss notes notes.7z.gz
+cmprss -e notes.7z.gz restored-7z
 ```
+
+Wrapped ZIP and 7z extraction writes the entire decoded inner archive to an automatically cleaned-up temporary file because those formats need seekable input. Allow disk space for that temporary file in addition to the extracted output. Standalone ZIP and 7z archives opened by filename are read directly.
 
 To add or strip **just the outer layer** of an existing archive, keep the same basename on both sides. These commands wrap `bundle.tar` in gzip, then recover the original tar bytes without unpacking them:
 
