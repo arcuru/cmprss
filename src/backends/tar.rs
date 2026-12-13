@@ -65,15 +65,19 @@ impl Compressor for Tar {
         };
         match output {
             CmprssOutput::Path(path) => {
-                self.compress_internal(input, Builder::new(File::create(path)?), bar.as_ref())?;
+                self.compress_internal(
+                    input,
+                    &mut Builder::new(File::create(path)?),
+                    bar.as_ref(),
+                )?;
             }
             CmprssOutput::Pipe(pipe) => {
                 let mut stdout = pipe.lock();
-                self.compress_internal(input, Builder::new(&mut stdout), None)?;
+                self.compress_stream(input, &mut stdout, None)?;
                 stdout.flush()?;
             }
-            CmprssOutput::Writer(writer) => {
-                self.compress_internal(input, Builder::new(writer), bar.as_ref())?;
+            CmprssOutput::Writer(mut writer) => {
+                self.compress_stream(input, &mut writer, bar.as_ref())?;
             }
         }
         if let Some(b) = bar {
@@ -181,7 +185,7 @@ impl Compressor for Tar {
             _ => None,
         };
         let bar = create_progress_bar(total, self.progress_args.progress, OutputTarget::File);
-        self.compress_internal(input, Builder::new(file), bar.as_ref())?;
+        self.compress_internal(input, &mut Builder::new(file), bar.as_ref())?;
         if let Some(b) = bar {
             b.finish();
         }
@@ -212,6 +216,24 @@ impl Compressor for Tar {
 }
 
 impl Tar {
+    fn compress_stream(
+        &self,
+        input: CmprssInput,
+        writer: &mut dyn Write,
+        bar: Option<&ProgressBar>,
+    ) -> Result {
+        let mut discard = io::sink();
+        let mut archive = Builder::new(writer);
+        let result = self.compress_internal(input, &mut archive, bar);
+        if result.is_err() {
+            // Builder finishes on drop. Redirect its EOF blocks so a failed
+            // stream doesn't look complete. Readers that accept bare EOF can
+            // still extract the prefix, so callers must check the result.
+            *archive.get_mut() = &mut discard;
+        }
+        result
+    }
+
     /// Internal compress helper. When `bar` is `Some`, recursively walks
     /// path inputs ourselves (rather than using `Builder::append_dir_all`)
     /// so every file read runs through `ProgressReader`, sharing a single
@@ -219,7 +241,7 @@ impl Tar {
     fn compress_internal<W: Write>(
         &self,
         input: CmprssInput,
-        mut archive: Builder<W>,
+        archive: &mut Builder<W>,
         bar: Option<&ProgressBar>,
     ) -> Result {
         match input {
@@ -229,9 +251,9 @@ impl Tar {
                         .file_name()
                         .ok_or_else(|| anyhow!("input path has no file name: {:?}", path))?;
                     if path.is_file() {
-                        append_file_entry(&mut archive, Path::new(name), &path, bar)?;
+                        append_file_entry(archive, Path::new(name), &path, bar)?;
                     } else if path.is_dir() {
-                        append_dir_entry(&mut archive, Path::new(name), &path, bar)?;
+                        append_dir_entry(archive, Path::new(name), &path, bar)?;
                     } else {
                         bail!("tar does not support this file type");
                     }
@@ -333,6 +355,46 @@ mod tests {
     fn test_tar_default_compression() -> Result {
         let compressor = Tar::default();
         test_compression(&compressor)
+    }
+
+    fn late_input_failure(compressor: &dyn Compressor) -> anyhow::Result<Vec<u8>> {
+        let dir = assert_fs::TempDir::new()?;
+        let file = dir.child("first");
+        file.write_str("content")?;
+        let output = dir.child("output");
+        let writer = crate::utils::WriteWrapper(Box::new(File::create(output.path())?));
+        let err = compressor
+            .compress(
+                CmprssInput::Path(vec![file.to_path_buf(), dir.child("missing").to_path_buf()]),
+                CmprssOutput::Writer(writer),
+            )
+            .unwrap_err();
+        assert_eq!(err.to_string(), "tar does not support this file type");
+        Ok(std::fs::read(output.path())?)
+    }
+
+    fn assert_unfinished(bytes: &[u8]) {
+        // One header and one padded data block, without the two EOF blocks.
+        assert_eq!(bytes.len(), 1024);
+        assert_eq!(&bytes[512..519], b"content");
+    }
+
+    #[test]
+    fn late_failure_leaves_stream_unfinished() -> Result {
+        assert_unfinished(&late_input_failure(&Tar::default())?);
+        Ok(())
+    }
+
+    #[cfg(feature = "gzip")]
+    #[test]
+    fn late_failure_leaves_decoded_tar_unfinished() -> Result {
+        use crate::backends::{Gzip, Pipeline};
+        let pipeline = Pipeline::new(vec![Box::new(Tar::default()), Box::new(Gzip::default())]);
+        let gzip = late_input_failure(&pipeline)?;
+        let mut decoded = Vec::new();
+        flate2::read::GzDecoder::new(gzip.as_slice()).read_to_end(&mut decoded)?;
+        assert_unfinished(&decoded);
+        Ok(())
     }
 
     #[test]
