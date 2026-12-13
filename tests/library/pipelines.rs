@@ -62,7 +62,7 @@ fn gzip_xz_pipeline_wire_order() -> cmprss::Result {
     use cmprss::{ExtractedTarget, Gzip, Xz};
     use std::path::Path;
 
-    let manual = Pipeline::new(vec![Box::new(Gzip::default()), Box::new(Xz::default())]);
+    let manual = Pipeline::new(vec![Box::new(Gzip::default()), Box::new(Xz::default())])?;
     let parsed = Pipeline::from_format_str("gz.xz").expect("gzip and xz enabled");
     let payload = binary_payload();
     for (encoder, decoder) in [(&manual, &parsed), (&parsed, &manual)] {
@@ -93,7 +93,7 @@ mod tar_gzip {
 
     #[test]
     fn manual_and_shortcut_pipeline_unpack_reader() -> Result {
-        let manual = Pipeline::new(vec![Box::new(Tar::default()), Box::new(Gzip::default())]);
+        let manual = Pipeline::new(vec![Box::new(Tar::default()), Box::new(Gzip::default())])?;
         let shortcut = Pipeline::from_format_str("tgz").expect("gzip and tar enabled");
         let dir = tempfile::tempdir()?;
         let source = dir.path().join("source");

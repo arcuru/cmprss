@@ -29,7 +29,7 @@ fn main() -> Result {
         compression_level: 6,
         ..Gzip::default()
     };
-    let pipeline = Pipeline::new(vec![Box::new(Tar::default()), Box::new(gz)]);
+    let pipeline = Pipeline::new(vec![Box::new(Tar::default()), Box::new(gz)])?;
 
     pipeline.compress(CmprssInput::Path(vec![input]), CmprssOutput::Path(output))
 }

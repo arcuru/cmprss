@@ -52,36 +52,52 @@ impl Clone for Pipeline {
 }
 
 impl Pipeline {
-    pub fn new(compressors: Vec<Box<dyn Compressor>>) -> Self {
-        Pipeline {
-            compressors,
-            format_override: None,
-            progress_args: None,
-        }
-    }
-
-    /// Create a Pipeline that keeps `format` as its canonical format string,
-    /// used for default output filenames. Intended for shortcut forms like
-    /// `tgz` where the user-facing extension differs from the dotted chain.
-    pub fn with_format(compressors: Vec<Box<dyn Compressor>>, format: String) -> Self {
-        Pipeline {
-            compressors,
-            format_override: Some(format),
-            progress_args: None,
-        }
-    }
-
-    /// Resolve a dotted format string (e.g. `"tar.gz"`, `"tgz"`) into a ready
-    /// Pipeline, preserving `format` as the canonical format string for
-    /// default output filenames. Returns `None` if any segment of the format
-    /// string isn't a known codec or compound shortcut.
+    /// Create a pipeline from stages in innermost-to-outermost order.
+    /// Default output filenames join the stage extensions in that order.
     ///
-    /// Equivalent to `chain_from_format_str(format).map(|c| Pipeline::with_format(c, format.to_string()))`
-    /// — the most common entry point for library callers that want to mirror
-    /// the CLI's positional-format inference.
+    /// # Errors
+    ///
+    /// Returns an error if `compressors` is empty.
+    pub fn new(compressors: Vec<Box<dyn Compressor>>) -> Result<Self> {
+        Self::from_stages(compressors, None)
+    }
+
+    /// Create a pipeline from stages in innermost-to-outermost order, using
+    /// `format` verbatim in default output filenames instead of joining the
+    /// stage extensions. For example, use `tgz` for a tar + gzip pipeline.
+    /// The override is not parsed and does not change the stages or their extensions.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `compressors` is empty, even with a format override.
+    pub fn with_format(compressors: Vec<Box<dyn Compressor>>, format: String) -> Result<Self> {
+        Self::from_stages(compressors, Some(format))
+    }
+
+    fn from_stages(
+        compressors: Vec<Box<dyn Compressor>>,
+        format_override: Option<String>,
+    ) -> Result<Self> {
+        if compressors.is_empty() {
+            bail!("pipeline requires at least one stage");
+        }
+        Ok(Self {
+            compressors,
+            format_override,
+            progress_args: None,
+        })
+    }
+
+    /// Resolve a format string (e.g. `"tar.gz"`, `"tgz"`) using
+    /// [`chain_from_format_str`](super::chain_from_format_str), preserving the
+    /// original string for default output filenames as in [`Self::with_format`].
+    /// Returns `None` if the string does not resolve to a nonempty chain, for
+    /// example if a segment is unknown or requires a disabled feature.
+    ///
+    /// This uses the same format lookup as the CLI's positional-format inference.
     pub fn from_format_str(format: &str) -> Option<Self> {
         let chain = super::chain_from_format_str(format)?;
-        Some(Self::with_format(chain, format.to_string()))
+        Self::with_format(chain, format.to_string()).ok()
     }
 
     /// Attach a progress configuration to this pipeline. Used by the CLI to
@@ -456,6 +472,61 @@ mod tests {
     use std::fs;
     use tempfile::tempdir;
 
+    #[test]
+    fn constructors_reject_empty_stages() {
+        for result in [
+            Pipeline::new(vec![]),
+            Pipeline::with_format(vec![], "tgz".into()),
+        ] {
+            assert_eq!(
+                result.err().map(|err| err.to_string()).as_deref(),
+                Some("pipeline requires at least one stage")
+            );
+        }
+    }
+
+    #[cfg(feature = "gzip")]
+    #[test]
+    fn constructors_accept_one_stage() -> Result {
+        let stages =
+            || -> Vec<Box<dyn Compressor>> { vec![Box::<crate::backends::Gzip>::default()] };
+        let input = Path::new("input");
+        let plain = Pipeline::new(stages())?;
+        let named = Pipeline::with_format(stages(), "custom".into())?;
+
+        assert_eq!(plain.extension(), "gz");
+        assert_eq!(named.extension(), "gz");
+        assert_eq!(plain.default_compressed_filename(input), "input.gz");
+        assert_eq!(named.default_compressed_filename(input), "input.custom");
+        Ok(())
+    }
+
+    #[cfg(all(feature = "tar", feature = "gzip"))]
+    #[test]
+    fn constructors_preserve_compound_stage_order() -> Result {
+        let stages = || -> Vec<Box<dyn Compressor>> {
+            vec![
+                Box::<crate::backends::Tar>::default(),
+                Box::<crate::backends::Gzip>::default(),
+            ]
+        };
+        let plain = Pipeline::new(stages())?;
+        let named = Pipeline::with_format(stages(), "tgz".into())?;
+
+        for pipeline in [&plain, &named] {
+            assert_eq!(pipeline.name(), "gzip");
+            assert_eq!(pipeline.extension(), "gz");
+            assert_eq!(
+                pipeline.default_extracted_target(),
+                ExtractedTarget::Directory
+            );
+        }
+        let input = Path::new("input");
+        assert_eq!(plain.default_compressed_filename(input), "input.tar.gz");
+        assert_eq!(named.default_compressed_filename(input), "input.tgz");
+        Ok(())
+    }
+
     #[cfg(all(feature = "tar", feature = "gzip"))]
     #[test]
     fn test_pipeline_compression() -> Result {
@@ -468,7 +539,7 @@ mod tests {
         let pipeline = Pipeline::new(vec![
             Box::new(crate::backends::Tar::default()),
             Box::new(crate::backends::Gzip::default()),
-        ]);
+        ])?;
 
         let archive_path = temp_dir.path().join("test.tar.gz");
         pipeline.compress(
@@ -518,7 +589,7 @@ mod tests {
                     compression_level: level,
                     progress_args: ProgressArgs::default(),
                 }),
-            ]);
+            ])?;
             let out = temp_dir.path().join(format!("out.{suffix}.tar.gz"));
             fast.compress(
                 CmprssInput::Path(vec![input.clone()]),
@@ -550,7 +621,7 @@ mod tests {
         let pipeline = Pipeline::new(vec![
             Box::new(crate::backends::Gzip::default()),
             Box::new(crate::backends::Xz::default()),
-        ]);
+        ])?;
 
         let archive = temp_dir.path().join("input.bin.gz.xz");
         pipeline.compress(
