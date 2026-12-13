@@ -15,6 +15,7 @@ The default build includes these formats; you don't need separate compressor pro
 
 Currently supports:
 
+- 7z (sevenz)
 - brotli
 - bzip2
 - gzip
@@ -189,7 +190,7 @@ If you run into any issues developing with either the Nix environment or a stabl
 
 Commits should conform to the [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) standard.
 
-A script to help create conforming commits is provided in `bin/commit.sh`, or via `task commit`.
+A script to help create conforming commits is provided in `bin/commit.sh`, or via `just commit`.
 
 ### Test Coverage
 
