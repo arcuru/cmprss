@@ -61,6 +61,49 @@ mod tar {
             Ok(())
         }
 
+        #[test]
+        fn infer_extraction_to_existing_directory() -> Result<(), Box<dyn std::error::Error>> {
+            let file = create_test_file("x", "hello")?;
+            let working_dir = create_working_dir()?;
+            let archive = working_dir.child("archive.tar");
+            let extensionless = working_dir.child("payload");
+            Command::cargo_bin("cmprss")?
+                .arg("tar")
+                .arg(file.path())
+                .arg(archive.path())
+                .assert()
+                .success();
+            std::fs::copy(archive.path(), extensionless.path())?;
+
+            for (dir, flags, input) in [
+                ("inferred", &["tar"][..], extensionless.path()),
+                ("explicit", &["tar", "-e"][..], extensionless.path()),
+                ("by_suffix", &[][..], archive.path()),
+            ] {
+                let output = working_dir.child(dir);
+                output.create_dir_all()?;
+                Command::cargo_bin("cmprss")?
+                    .args(flags)
+                    .arg("-o")
+                    .arg(output.path())
+                    .arg(input)
+                    .assert()
+                    .success();
+                assert_files_equal(file.path(), &output.child("x"));
+            }
+
+            let output = working_dir.child("unknown");
+            output.create_dir_all()?;
+            Command::cargo_bin("cmprss")?
+                .arg("-o")
+                .arg(output.path())
+                .arg(extensionless.path())
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains("Could not determine compressor"));
+            Ok(())
+        }
+
         /// Tar roundtrip with multiple files
         ///
         /// ``` bash
