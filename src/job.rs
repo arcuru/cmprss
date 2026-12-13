@@ -49,6 +49,8 @@ fn partition_paths(
     }
 
     let mut output: Option<PathBuf> = match &args.output {
+        // Append grows an existing archive rather than overwriting it.
+        Some(output) if action_hint == Some(Action::Append) => Some(PathBuf::from(output)),
         Some(output) => {
             let path = PathBuf::from(output);
             if !args.force && path.try_exists()? && !path.is_dir() {
