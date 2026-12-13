@@ -53,54 +53,33 @@ impl Compressor for Tar {
     }
 
     fn compress(&self, input: CmprssInput, output: CmprssOutput) -> Result {
+        // Only tar sees the original input bytes when feeding a codec chain.
+        let bar = if matches!(output, CmprssOutput::Pipe(_)) {
+            None
+        } else {
+            let total = match &input {
+                CmprssInput::Path(paths) => Some(total_input_bytes(paths)),
+                _ => None,
+            };
+            create_progress_bar(total, self.progress_args.progress, OutputTarget::File)
+        };
         match output {
             CmprssOutput::Path(path) => {
-                let total = match &input {
-                    CmprssInput::Path(paths) => Some(total_input_bytes(paths)),
-                    _ => None,
-                };
-                let bar =
-                    create_progress_bar(total, self.progress_args.progress, OutputTarget::File);
-                let file = File::create(path)?;
-                self.compress_internal(input, Builder::new(file), bar.as_ref())?;
-                if let Some(b) = bar {
-                    b.finish();
-                }
-                Ok(())
+                self.compress_internal(input, Builder::new(File::create(path)?), bar.as_ref())?;
             }
-            CmprssOutput::Pipe(mut pipe) => {
-                // Create a temporary file to write the tar to
-                let mut temp_file = tempfile()?;
-                self.compress_internal(input, Builder::new(&mut temp_file), None)?;
-
-                // Reset the file position to the beginning
-                temp_file.seek(SeekFrom::Start(0))?;
-
-                // Copy the temporary file to the pipe
-                io::copy(&mut temp_file, &mut pipe)?;
-                Ok(())
+            CmprssOutput::Pipe(pipe) => {
+                let mut stdout = pipe.lock();
+                self.compress_internal(input, Builder::new(&mut stdout), None)?;
+                stdout.flush()?;
             }
-            CmprssOutput::Writer(mut writer) => {
-                // Pipeline-internal: tar is the innermost stage, writing into an
-                // in-memory pipe feeding the outer codec(s). We still own the
-                // progress bar because only tar sees the real input bytes; outer
-                // stages suppress their bar (their input size is unknown).
-                let total = match &input {
-                    CmprssInput::Path(paths) => Some(total_input_bytes(paths)),
-                    _ => None,
-                };
-                let bar =
-                    create_progress_bar(total, self.progress_args.progress, OutputTarget::File);
-                let mut temp_file = tempfile()?;
-                self.compress_internal(input, Builder::new(&mut temp_file), bar.as_ref())?;
-                temp_file.seek(SeekFrom::Start(0))?;
-                io::copy(&mut temp_file, &mut writer)?;
-                if let Some(b) = bar {
-                    b.finish();
-                }
-                Ok(())
+            CmprssOutput::Writer(writer) => {
+                self.compress_internal(input, Builder::new(writer), bar.as_ref())?;
             }
         }
+        if let Some(b) = bar {
+            b.finish();
+        }
+        Ok(())
     }
 
     fn extract(&self, input: CmprssInput, output: CmprssOutput) -> Result {
@@ -354,6 +333,25 @@ mod tests {
     fn test_tar_default_compression() -> Result {
         let compressor = Tar::default();
         test_compression(&compressor)
+    }
+
+    #[test]
+    fn writer_failure_stops_before_next_entry() -> Result {
+        let dir = assert_fs::TempDir::new()?;
+        let file = dir.child("first");
+        file.write_str("content")?;
+        let sink: &mut [u8] = &mut [];
+        let err = Tar::default()
+            .compress(
+                CmprssInput::Path(vec![file.to_path_buf(), dir.child("missing").to_path_buf()]),
+                CmprssOutput::Writer(crate::utils::WriteWrapper(Box::new(sink))),
+            )
+            .unwrap_err();
+        assert_eq!(
+            err.downcast::<io::Error>()?.kind(),
+            io::ErrorKind::WriteZero
+        );
+        Ok(())
     }
 
     /// Append new entries into an existing tar and confirm both old and new

@@ -14,6 +14,21 @@ mod tar {
     mod roundtrip {
         use super::*;
 
+        #[test]
+        fn stdout_without_tempdir() -> Result<(), Box<dyn std::error::Error>> {
+            let file = create_test_file("test.txt", "streamed content")?;
+            let dir = create_working_dir()?;
+            let output = Command::cargo_bin("cmprss")?
+                .env("TMPDIR", dir.child("missing").path())
+                .arg("tar")
+                .arg(file.path())
+                .assert()
+                .success();
+            ::tar::Archive::new(output.get_output().stdout.as_slice()).unpack(dir.path())?;
+            assert_files_equal(file.path(), &dir.child("test.txt"));
+            Ok(())
+        }
+
         /// Tar roundtrip with a single file
         ///
         /// ``` bash
