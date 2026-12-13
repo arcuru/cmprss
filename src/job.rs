@@ -323,11 +323,13 @@ fn fill_missing_from_io(
         None => match (input, output) {
             (CmprssInput::Path(paths), CmprssOutput::Path(path)) => match paths.as_slice() {
                 [single] if path.is_dir() => {
-                    *compressor = get_compressor_from_filename(single);
-                    *action = Some(Action::Extract);
                     if compressor.is_none() {
-                        bail!("Could not determine compressor for {:?}", single);
+                        *compressor =
+                            Some(get_compressor_from_filename(single).ok_or_else(|| {
+                                anyhow!("Could not determine compressor for {:?}", single)
+                            })?);
                     }
+                    *action = Some(Action::Extract);
                 }
                 _ => {
                     let (c, a) = guess_from_filenames(paths, path, compressor.take())?;
