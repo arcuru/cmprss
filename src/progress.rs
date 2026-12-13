@@ -58,15 +58,17 @@ impl FromStr for ChunkSize {
             s.truncate(s.len() - 2);
             s.push('b');
         };
-        let (num_str, unit) = s.split_at(s.len() - 2);
+        let unit_start = s.len().checked_sub(2).ok_or("Invalid number")?;
+        let (num_str, unit) = s.split_at_checked(unit_start).ok_or("Invalid number")?;
         let num = num_str.parse::<usize>().map_err(|_| "Invalid number")?;
 
-        let size_in_bytes = match unit {
-            "kb" => num * 1024,
-            "mb" => num * 1024 * 1024,
-            "gb" => num * 1024 * 1024 * 1024,
+        let multiplier = match unit {
+            "kb" => 1024,
+            "mb" => 1024 * 1024,
+            "gb" => 1024 * 1024 * 1024,
             _ => return Err("Invalid unit"),
         };
+        let size_in_bytes = num.checked_mul(multiplier).ok_or("Chunk size overflow")?;
         if size_in_bytes == 0 {
             return Err("Invalid number");
         }
@@ -294,9 +296,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rejects_invalid_chunk_sizes() {
+        for input in ["", "k", "ib", "éx", "0", "0mb"] {
+            assert!(input.parse::<ChunkSize>().is_err(), "accepted {input:?}");
+        }
+    }
+
+    #[test]
+    fn rejects_chunk_size_overflow() {
+        let input = format!("{}KiB", usize::MAX / 1024 + 2);
+        assert!(input.parse::<ChunkSize>().is_err(), "accepted {input:?}");
+    }
+
+    #[test]
     fn chunk_size_parsing() {
-        assert!(ChunkSize::from_str("0").is_err());
-        assert!(ChunkSize::from_str("0mb").is_err());
         assert_eq!(
             ChunkSize::from_str("1").unwrap(),
             ChunkSize { size_in_bytes: 1 }
@@ -308,7 +321,7 @@ mod tests {
             }
         );
         assert_eq!(
-            ChunkSize::from_str("16kib").unwrap(),
+            ChunkSize::from_str("16KiB").unwrap(),
             ChunkSize {
                 size_in_bytes: 16 * 1024
             }

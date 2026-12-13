@@ -155,9 +155,7 @@ impl FromStr for CompressionLevel {
             return Ok(CompressionLevel { level });
         }
 
-        // Otherwise expect a named level ("none"/"fast"/"best"). The concrete
-        // compressor re-interprets this value through its own validator, so we
-        // start from the default mapping.
+        // Without a codec, use the generic mapping for named levels.
         let level = DefaultCompressionValidator
             .name_to_level(&s.to_lowercase())
             .ok_or("Invalid compression level")?;
@@ -179,6 +177,19 @@ pub struct LevelArgs {
 
 #[cfg(feature = "cli")]
 impl LevelArgs {
+    // Parse names before the generic mapping makes `best` indistinguishable from `9`.
+    #[cfg(any(feature = "zstd", feature = "brotli", feature = "bzip2"))]
+    pub(crate) fn with_validator(
+        validator: impl CompressionLevelValidator + Copy + Send + Sync + 'static,
+    ) -> impl FnOnce(clap::Arg) -> clap::Arg {
+        move |arg| {
+            arg.value_parser(move |s: &str| match validator.name_to_level(s) {
+                Some(level) => Ok(CompressionLevel { level }),
+                None => s.parse::<CompressionLevel>(),
+            })
+        }
+    }
+
     /// Resolve the user-requested compression level against a codec-specific
     /// validator, clamping to the validator's range. This is the standard way
     /// for a backend to turn `--level N` into a concrete integer it can pass

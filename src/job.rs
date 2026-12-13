@@ -28,6 +28,13 @@ fn action_from_flags(args: &CommonArgs) -> Option<Action> {
     }
 }
 
+fn check_output_path(path: &Path, force: bool) -> Result {
+    if !force && path.try_exists()? && !path.is_dir() {
+        bail!("Specified output path already exists (use --force to overwrite)");
+    }
+    Ok(())
+}
+
 /// Partition the CLI path arguments (`-i`, `-o`, and the positional `io_list`)
 /// into a list of input paths and an optional output path.
 ///
@@ -49,11 +56,11 @@ fn partition_paths(
     }
 
     let mut output: Option<PathBuf> = match &args.output {
+        // Append grows an existing archive rather than overwriting it.
+        Some(output) if action_hint == Some(Action::Append) => Some(PathBuf::from(output)),
         Some(output) => {
             let path = PathBuf::from(output);
-            if !args.force && path.try_exists()? && !path.is_dir() {
-                bail!("Specified output path already exists (use --force to overwrite)");
-            }
+            check_output_path(&path, args.force)?;
             Some(path)
         }
         None => None,
@@ -191,7 +198,7 @@ pub fn get_job(compressor: Option<Box<dyn Compressor>>, common_args: &CommonArgs
         });
     }
 
-    // Branch 3: no output and stdout is a terminal. We must invent a filename,
+    // Branch 3: no output path or usable stdout pipe. We must invent a filename,
     // which requires the compressor and action up front.
     let (compressor, action) = finalize_without_output(compressor, action_hint, &input)?;
     let default_name = match action {
@@ -203,10 +210,12 @@ pub fn get_job(compressor: Option<Box<dyn Compressor>>, common_args: &CommonArgs
         // `finalize_without_output` rejects it before reaching here.
         Action::Append => unreachable!("Append requires an existing output path"),
     };
+    let path = PathBuf::from(default_name);
+    check_output_path(&path, common_args.force)?;
     Ok(Job {
         compressor,
         input,
-        output: CmprssOutput::Path(PathBuf::from(default_name)),
+        output: CmprssOutput::Path(path),
         action,
     })
 }
@@ -314,11 +323,13 @@ fn fill_missing_from_io(
         None => match (input, output) {
             (CmprssInput::Path(paths), CmprssOutput::Path(path)) => match paths.as_slice() {
                 [single] if path.is_dir() => {
-                    *compressor = get_compressor_from_filename(single);
-                    *action = Some(Action::Extract);
                     if compressor.is_none() {
-                        bail!("Could not determine compressor for {:?}", single);
+                        *compressor =
+                            Some(get_compressor_from_filename(single).ok_or_else(|| {
+                                anyhow!("Could not determine compressor for {:?}", single)
+                            })?);
                     }
+                    *action = Some(Action::Extract);
                 }
                 _ => {
                     let (c, a) = guess_from_filenames(paths, path, compressor.take())?;

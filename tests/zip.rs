@@ -11,6 +11,75 @@ use common::*;
 mod zip {
     use super::*;
 
+    #[test]
+    fn preserves_empty_input_directories() -> Result<(), Box<dyn std::error::Error>> {
+        let working_dir = create_working_dir()?;
+        working_dir.child("empty-create").create_dir_all()?;
+        working_dir.child("empty-append").create_dir_all()?;
+        working_dir.child("tree/nested").create_dir_all()?;
+        let file = working_dir.child("file.txt");
+        file.write_binary(b"file contents\0\xff")?;
+
+        Command::cargo_bin("cmprss")?
+            .current_dir(&working_dir)
+            .args(["zip", "./empty-create/", "tree", "file.txt", "out.zip"])
+            .assert()
+            .success();
+        Command::cargo_bin("cmprss")?
+            .current_dir(&working_dir)
+            .args(["zip", "--append", "empty-append", "out.zip"])
+            .assert()
+            .success();
+
+        let list = Command::cargo_bin("cmprss")?
+            .current_dir(&working_dir)
+            .args(["--list", "out.zip"])
+            .assert()
+            .success();
+        let stdout = std::str::from_utf8(&list.get_output().stdout)?;
+        let mut names: Vec<_> = stdout.lines().collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            ["empty-append/", "empty-create/", "file.txt", "tree/nested/"]
+        );
+
+        Command::cargo_bin("cmprss")?
+            .current_dir(&working_dir)
+            .args(["zip", "--extract", "out.zip", "extracted"])
+            .assert()
+            .success();
+        let extracted = working_dir.child("extracted");
+        for name in ["empty-append", "empty-create", "tree/nested"] {
+            assert!(
+                std::fs::read_dir(extracted.child(name).path())?
+                    .next()
+                    .is_none()
+            );
+        }
+        assert_files_equal(file.path(), &extracted.child("file.txt"));
+        Ok(())
+    }
+
+    #[test]
+    fn empty_dot_has_no_directory_entry() -> Result<(), Box<dyn std::error::Error>> {
+        let working_dir = create_working_dir()?;
+        let empty = working_dir.child("empty");
+        empty.create_dir_all()?;
+        Command::cargo_bin("cmprss")?
+            .current_dir(empty.path())
+            .args(["zip", ".", "../out.zip"])
+            .assert()
+            .success();
+        Command::cargo_bin("cmprss")?
+            .current_dir(&working_dir)
+            .args(["--list", "out.zip"])
+            .assert()
+            .success()
+            .stdout("");
+        Ok(())
+    }
+
     mod roundtrip {
         use super::*;
 

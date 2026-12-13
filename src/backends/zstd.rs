@@ -38,6 +38,7 @@ impl CompressionLevelValidator for ZstdCompressionValidator {
 
 #[cfg(feature = "cli")]
 #[derive(Args, Debug)]
+#[command(mut_arg("level", LevelArgs::with_validator(ZstdCompressionValidator)))]
 pub struct ZstdArgs {
     #[clap(flatten)]
     pub common_args: CommonArgs,

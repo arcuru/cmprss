@@ -40,6 +40,7 @@ impl CompressionLevelValidator for Bzip2CompressionValidator {
 
 #[cfg(feature = "cli")]
 #[derive(Args, Debug)]
+#[command(mut_arg("level", LevelArgs::with_validator(Bzip2CompressionValidator)))]
 pub struct Bzip2Args {
     #[clap(flatten)]
     pub common_args: CommonArgs,
