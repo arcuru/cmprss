@@ -365,7 +365,6 @@ class WorkflowTests(unittest.TestCase):
             "cargo-update",
             "actions-update",
             "security-audit",
-            "codeberg-mirror",
             "dependency-hold",
         }
         found = set()
