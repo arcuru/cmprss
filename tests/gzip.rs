@@ -14,6 +14,27 @@ use common::*;
 mod gzip {
     use super::*;
 
+    #[test]
+    fn rejects_invalid_chunk_size() -> Result<(), Box<dyn std::error::Error>> {
+        let input = create_test_file("test.txt", "garbage data for testing")?;
+        let working_dir = create_working_dir()?;
+        let archive = working_dir.child("test.txt.gz");
+
+        Command::cargo_bin("cmprss")?
+            .current_dir(&working_dir)
+            .args(["gzip", "--chunk-size", "k", "--ignore-pipes"])
+            .arg(input.path())
+            .arg(archive.path())
+            .assert()
+            .code(2)
+            .stderr(predicate::str::contains(
+                "invalid value 'k' for '--chunk-size",
+            ))
+            .stdout(predicate::str::is_empty());
+        archive.assert(predicate::path::missing());
+        Ok(())
+    }
+
     mod roundtrip {
         use super::*;
 
