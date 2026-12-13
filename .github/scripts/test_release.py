@@ -27,7 +27,7 @@ release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
 SHA = "a" * 40
 TAG = "v1.2.3"
-PIN = "3cee03dd694bcbfe4a64ae899f4b9a7cbdfe357c"
+PIN = "d9e58e8a932f8b6cfbac9b3bf42b8dcfae37a147"
 
 
 class AssemblyTests(unittest.TestCase):
@@ -372,7 +372,7 @@ class WorkflowTests(unittest.TestCase):
         for path in (ROOT / ".github").rglob("*.yml"):
             for line in path.read_text().splitlines():
                 if "uses: arcuru/actions/" in line:
-                    self.assertTrue(line.endswith(f"@{PIN} # v0.5.0"), line)
+                    self.assertTrue(line.endswith(f"@{PIN} # v0.5.1"), line)
                     found.add(path.stem)
         self.assertEqual(found, callers)
         for name in callers:
