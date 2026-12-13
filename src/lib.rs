@@ -42,7 +42,7 @@
 //!
 //! Compound formats: stack codecs into a [`Pipeline`] in innermost →
 //! outermost order. For `tar.gz` that's `[Tar, Gzip]` — tar produces the
-//! archive bytes, gzip wraps them.
+//! archive bytes, gzip wraps them. [`Pipeline::new`] rejects empty stage lists.
 //!
 //! ```no_run
 //! # #[cfg(all(feature = "tar", feature = "gzip"))]
@@ -52,7 +52,7 @@
 //! let pipeline = Pipeline::new(vec![
 //!     Box::new(Tar::default()),
 //!     Box::new(Gzip::default()),
-//! ]);
+//! ])?;
 //! pipeline.compress(
 //!     CmprssInput::Path(vec!["my_dir".into()]),
 //!     CmprssOutput::Path("my_dir.tar.gz".into()),

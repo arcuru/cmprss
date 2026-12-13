@@ -389,7 +389,7 @@ mod tests {
     #[test]
     fn late_failure_leaves_decoded_tar_unfinished() -> Result {
         use crate::backends::{Gzip, Pipeline};
-        let pipeline = Pipeline::new(vec![Box::new(Tar::default()), Box::new(Gzip::default())]);
+        let pipeline = Pipeline::new(vec![Box::new(Tar::default()), Box::new(Gzip::default())])?;
         let gzip = late_input_failure(&pipeline)?;
         let mut decoded = Vec::new();
         flate2::read::GzDecoder::new(gzip.as_slice()).read_to_end(&mut decoded)?;

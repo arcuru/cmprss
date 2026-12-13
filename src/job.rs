@@ -434,13 +434,9 @@ pub fn get_compressor_from_filename(filename: &Path) -> Option<Box<dyn Compresso
         }
     }
 
-    if chain.is_empty() {
-        return None;
-    }
-
     // Reverse to innermost-to-outermost order
     chain.reverse();
-    Some(Box::new(Pipeline::new(chain)))
+    Some(Box::new(Pipeline::new(chain).ok()?))
 }
 
 /// Convert an input path into a Path
