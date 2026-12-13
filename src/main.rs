@@ -179,3 +179,51 @@ fn main() {
         std::process::exit(1);
     });
 }
+
+#[cfg(all(
+    test,
+    feature = "zstd",
+    feature = "brotli",
+    feature = "gzip",
+    feature = "bzip2"
+))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_levels_resolve_for_each_codec() {
+        let cases = [
+            ("zstd", Some("--level=none"), -7),
+            ("zstd", Some("--level=-7"), -7),
+            ("zstd", Some("--level=best"), 22),
+            ("zstd", Some("--level=22"), 22),
+            ("zstd", Some("--level=9"), 9),
+            ("zstd", Some("--level=0"), 0),
+            ("zstd", None, 1),
+            ("brotli", Some("--level=BeSt"), 11),
+            ("brotli", Some("--level=11"), 11),
+            ("brotli", Some("--level=9"), 9),
+            ("brotli", Some("--level=99"), 11),
+            ("brotli", None, 1),
+            ("gzip", Some("--level=none"), 0),
+            ("gzip", Some("--level=best"), 9),
+            ("gzip", None, 1),
+            ("bzip2", Some("--level=none"), 1),
+            ("bzip2", Some("--level=best"), 9),
+            ("bzip2", None, 1),
+        ];
+
+        for (codec, flag, expected) in cases {
+            let args =
+                CmprssArgs::try_parse_from(["cmprss", codec].into_iter().chain(flag)).unwrap();
+            let actual = match args.format {
+                Some(Format::Zstd(a)) => Zstd::new(&a).compression_level,
+                Some(Format::Brotli(a)) => Brotli::new(&a).compression_level,
+                Some(Format::Gzip(a)) => Gzip::new(&a).compression_level,
+                Some(Format::Bzip2(a)) => Bzip2::new(&a).level,
+                other => panic!("unexpected format for {codec}: {other:?}"),
+            };
+            assert_eq!(actual, expected, "{codec} {flag:?}");
+        }
+    }
+}
