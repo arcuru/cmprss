@@ -8,33 +8,34 @@ use std::process::Command;
 mod common;
 use common::*;
 
-/// `cmprss tar --append` grows an existing tar archive with new entries and
-/// the resulting archive extracts both original and appended files.
-#[test]
-fn tar_append_adds_entry() -> Result<(), Box<dyn std::error::Error>> {
+fn append_adds_entry(
+    format: &str,
+    explicit_output: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     let original = create_test_file("original.txt", "original contents")?;
     let extra = create_test_file("extra.txt", "appended contents")?;
     let working_dir = create_working_dir()?;
-    let archive = working_dir.child("archive.tar");
+    let archive = working_dir.child(format!("archive.{format}"));
 
     Command::cargo_bin("cmprss")?
-        .arg("tar")
+        .arg(format)
         .arg(original.path())
         .arg(archive.path())
         .assert()
         .success();
     archive.assert(predicate::path::is_file());
 
-    Command::cargo_bin("cmprss")?
-        .arg("tar")
-        .arg("--append")
-        .arg(extra.path())
-        .arg(archive.path())
-        .assert()
-        .success();
+    let mut append = Command::cargo_bin("cmprss")?;
+    append.args([format, "--ignore-pipes", "--append"]);
+    if explicit_output {
+        append.arg("-o").arg(archive.path()).arg(extra.path());
+    } else {
+        append.arg(extra.path()).arg(archive.path());
+    }
+    append.assert().success();
 
     Command::cargo_bin("cmprss")?
-        .arg("tar")
+        .arg(format)
         .arg("--extract")
         .arg(archive.path())
         .arg(working_dir.path())
@@ -46,41 +47,24 @@ fn tar_append_adds_entry() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// `cmprss zip --append` grows an existing zip archive with new entries.
+#[test]
+fn tar_append_adds_entry() -> Result<(), Box<dyn std::error::Error>> {
+    append_adds_entry("tar", false)
+}
+
 #[test]
 fn zip_append_adds_entry() -> Result<(), Box<dyn std::error::Error>> {
-    let original = create_test_file("original.txt", "original contents")?;
-    let extra = create_test_file("extra.txt", "appended contents")?;
-    let working_dir = create_working_dir()?;
-    let archive = working_dir.child("archive.zip");
+    append_adds_entry("zip", false)
+}
 
-    Command::cargo_bin("cmprss")?
-        .arg("zip")
-        .arg(original.path())
-        .arg(archive.path())
-        .assert()
-        .success();
-    archive.assert(predicate::path::is_file());
+#[test]
+fn tar_append_with_explicit_output_adds_entry() -> Result<(), Box<dyn std::error::Error>> {
+    append_adds_entry("tar", true)
+}
 
-    Command::cargo_bin("cmprss")?
-        .arg("zip")
-        .arg("--append")
-        .arg(extra.path())
-        .arg(archive.path())
-        .assert()
-        .success();
-
-    Command::cargo_bin("cmprss")?
-        .arg("zip")
-        .arg("--extract")
-        .arg(archive.path())
-        .arg(working_dir.path())
-        .assert()
-        .success();
-
-    assert_files_equal(original.path(), &working_dir.child("original.txt"));
-    assert_files_equal(extra.path(), &working_dir.child("extra.txt"));
-    Ok(())
+#[test]
+fn zip_append_with_explicit_output_adds_entry() -> Result<(), Box<dyn std::error::Error>> {
+    append_adds_entry("zip", true)
 }
 
 /// Appending to a stream codec (e.g. gzip) must fail cleanly — there's no
@@ -103,8 +87,9 @@ fn gzip_append_fails() -> Result<(), Box<dyn std::error::Error>> {
     Command::cargo_bin("cmprss")?
         .arg("gzip")
         .arg("--append")
-        .arg(extra.path())
+        .arg("-o")
         .arg(archive.path())
+        .arg(extra.path())
         .assert()
         .failure()
         .stderr(predicate::str::contains("do not support --append"));
@@ -130,8 +115,9 @@ fn tar_gz_append_fails() -> Result<(), Box<dyn std::error::Error>> {
     Command::cargo_bin("cmprss")?
         .arg("tar.gz")
         .arg("--append")
-        .arg(extra.path())
+        .arg("-o")
         .arg(archive.path())
+        .arg(extra.path())
         .assert()
         .failure()
         .stderr(predicate::str::contains("compound archive"));
@@ -154,6 +140,16 @@ fn tar_append_missing_target_errors() -> Result<(), Box<dyn std::error::Error>> 
         .arg(extra.path())
         .arg(missing.path())
         .assert()
-        .failure();
+        .failure()
+        .stderr(predicate::str::contains("target must be an existing file"));
+
+    Command::cargo_bin("cmprss")?
+        .args(["tar", "--append", "-o"])
+        .arg(missing.path())
+        .arg(extra.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("target must be an existing file"));
+    missing.assert(predicate::path::missing());
     Ok(())
 }

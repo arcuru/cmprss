@@ -79,14 +79,23 @@ fn test_tar_gz_compress() -> Result<(), Box<dyn std::error::Error>> {
     // Create a tar.gz archive directly in one step
     let archive = temp_dir.child("direct.tar.gz");
     Command::cargo_bin("cmprss")?
-        .arg("--compress") // explicitly specify compression
+        .env("TMPDIR", temp_dir.child("missing").path())
+        .arg("--compress")
         .arg(source_dir.path())
         .arg(archive.path())
         .assert()
         .success();
 
-    // Verify the archive was created
-    archive.assert(predicate::path::exists());
+    let extracted = temp_dir.child("extracted");
+    Command::cargo_bin("cmprss")?
+        .arg("--extract")
+        .arg(archive.path())
+        .arg(extracted.path())
+        .assert()
+        .success();
+    extracted
+        .child("source/test_file.txt")
+        .assert("test content for tar.gz compression");
 
     Ok(())
 }

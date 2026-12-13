@@ -46,6 +46,7 @@ impl CompressionLevelValidator for BrotliCompressionValidator {
 
 #[cfg(feature = "cli")]
 #[derive(Args, Debug)]
+#[command(mut_arg("level", LevelArgs::with_validator(BrotliCompressionValidator)))]
 pub struct BrotliArgs {
     #[clap(flatten)]
     pub common_args: CommonArgs,

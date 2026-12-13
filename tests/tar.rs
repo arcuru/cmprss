@@ -14,6 +14,21 @@ mod tar {
     mod roundtrip {
         use super::*;
 
+        #[test]
+        fn stdout_without_tempdir() -> Result<(), Box<dyn std::error::Error>> {
+            let file = create_test_file("test.txt", "streamed content")?;
+            let dir = create_working_dir()?;
+            let output = Command::cargo_bin("cmprss")?
+                .env("TMPDIR", dir.child("missing").path())
+                .arg("tar")
+                .arg(file.path())
+                .assert()
+                .success();
+            ::tar::Archive::new(output.get_output().stdout.as_slice()).unpack(dir.path())?;
+            assert_files_equal(file.path(), &dir.child("test.txt"));
+            Ok(())
+        }
+
         /// Tar roundtrip with a single file
         ///
         /// ``` bash
@@ -43,6 +58,49 @@ mod tar {
             // Assert the files are identical
             assert_files_equal(file.path(), &working_dir.child("test.txt"));
 
+            Ok(())
+        }
+
+        #[test]
+        fn infer_extraction_to_existing_directory() -> Result<(), Box<dyn std::error::Error>> {
+            let file = create_test_file("x", "hello")?;
+            let working_dir = create_working_dir()?;
+            let archive = working_dir.child("archive.tar");
+            let extensionless = working_dir.child("payload");
+            Command::cargo_bin("cmprss")?
+                .arg("tar")
+                .arg(file.path())
+                .arg(archive.path())
+                .assert()
+                .success();
+            std::fs::copy(archive.path(), extensionless.path())?;
+
+            for (dir, flags, input) in [
+                ("inferred", &["tar"][..], extensionless.path()),
+                ("explicit", &["tar", "-e"][..], extensionless.path()),
+                ("by_suffix", &[][..], archive.path()),
+            ] {
+                let output = working_dir.child(dir);
+                output.create_dir_all()?;
+                Command::cargo_bin("cmprss")?
+                    .args(flags)
+                    .arg("-o")
+                    .arg(output.path())
+                    .arg(input)
+                    .assert()
+                    .success();
+                assert_files_equal(file.path(), &output.child("x"));
+            }
+
+            let output = working_dir.child("unknown");
+            output.create_dir_all()?;
+            Command::cargo_bin("cmprss")?
+                .arg("-o")
+                .arg(output.path())
+                .arg(extensionless.path())
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains("Could not determine compressor"));
             Ok(())
         }
 

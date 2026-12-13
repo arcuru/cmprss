@@ -114,7 +114,12 @@ impl Zip {
                     } else if path.is_dir() {
                         // Use the directory as the base and add its contents
                         let base = path.parent().unwrap_or(&path);
-                        add_directory(zip_writer, base, &path, options, bar)?;
+                        if add_directory_contents(zip_writer, base, &path, options, bar)?
+                            && let Some(name) = path.file_name()
+                        {
+                            zip_writer
+                                .add_directory(format!("{}/", name.to_string_lossy()), options)?;
+                        }
                     } else {
                         bail!("zip does not support this file type");
                     }
@@ -308,14 +313,17 @@ impl Compressor for Zip {
     }
 }
 
-fn add_directory<W: Write + Seek>(
+/// Add a directory's children and report whether the directory was empty.
+fn add_directory_contents<W: Write + Seek>(
     zip: &mut ZipWriter<W>,
     base: &Path,
     path: &Path,
     options: FileOptions<'static, 'static, ()>,
     bar: Option<&ProgressBar>,
-) -> Result {
-    for entry in std::fs::read_dir(path)? {
+) -> Result<bool> {
+    let mut entries = std::fs::read_dir(path)?.peekable();
+    let is_empty = entries.peek().is_none();
+    for entry in entries {
         let entry = entry?;
         let entry_path = entry.path();
         // Get relative path for archive entry
@@ -335,10 +343,10 @@ fn add_directory<W: Write + Seek>(
             // Ensure directory entry ends with '/'
             let dir_name = name.clone() + "/";
             zip.add_directory(dir_name, options)?;
-            add_directory(zip, base, &entry_path, options, bar)?;
+            add_directory_contents(zip, base, &entry_path, options, bar)?;
         }
     }
-    Ok(())
+    Ok(is_empty)
 }
 
 #[cfg(test)]

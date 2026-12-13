@@ -37,25 +37,16 @@ build mode='debug':
 # Testing
 # =============================================================================
 
-# Run tests
+# Run nextest with default features; pass --no-default-features for a minimal run or `full` for interoperability
+[positional-arguments]
 test *args:
     #!/usr/bin/env bash
     set -e
-    args="{{ args }}"
-
-    if [ -z "$args" ]; then
-        cargo nextest run --no-default-features
-        exit 0
+    if [ "$#" -eq 1 ] && [ "$1" = full ]; then
+        ./bin/test.sh
+    else
+        cargo nextest run "$@"
     fi
-
-    case "$args" in
-        full)
-            ./bin/test.sh
-            ;;
-        *)
-            cargo nextest run --no-default-features "$args"
-            ;;
-    esac
 
 # =============================================================================
 # Linting (Static Analysis)
@@ -135,9 +126,13 @@ fmt mode='':
 # Coverage
 # =============================================================================
 
-# Generate coverage report
+# Generate coverage report with default features
 coverage:
-    cargo tarpaulin --skip-clean --include-tests --output-dir coverage --out lcov --no-default-features
+    #!/usr/bin/env bash
+    set -e
+    # Keep test executables next to the instrumented CLI so assert_cmd can find it.
+    coverage_target="$PWD/target/tarpaulin"
+    CARGO_BUILD_BUILD_DIR="$coverage_target" cargo tarpaulin --target-dir "$coverage_target" --engine llvm --skip-clean --include-tests --output-dir coverage --out lcov
 
 # Generate coverage using nix
 nix-coverage:
