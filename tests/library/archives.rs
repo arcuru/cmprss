@@ -27,7 +27,7 @@ pub(super) fn assert_tree(output: &Path) -> Result {
     Ok(())
 }
 
-fn archive_io(codec: &dyn Compressor, seekable_error: Option<&str>) -> Result {
+fn archive_io(codec: &dyn Compressor) -> Result {
     let dir = tempfile::tempdir()?;
     let source = dir.path().join("source");
     write_tree(&source)?;
@@ -45,35 +45,25 @@ fn archive_io(codec: &dyn Compressor, seekable_error: Option<&str>) -> Result {
     assert_eq!(extract_bytes(codec, reader(bytes.clone()))?, bytes);
 
     let restored = dir.path().join("from-reader");
-    let result = codec.extract(reader(bytes), CmprssOutput::Path(restored.clone()));
-    if let Some(format) = seekable_error {
-        let error = result.expect_err("Reader should require seekable input for this archive");
-        assert!(error.to_string().contains(format), "{error:#}");
-        assert!(
-            error.to_string().contains("requires seekable input"),
-            "{error:#}"
-        );
-    } else {
-        result?;
-        assert_tree(&restored)?;
-    }
+    codec.extract(reader(bytes), CmprssOutput::Path(restored.clone()))?;
+    assert_tree(&restored)?;
     Ok(())
 }
 
 #[cfg(feature = "tar")]
 #[test]
 fn tar_path_and_reader_unpack() -> Result {
-    archive_io(&cmprss::Tar::default(), None)
+    archive_io(&cmprss::Tar::default())
 }
 
 #[cfg(feature = "zip")]
 #[test]
-fn zip_path_unpack_reader_needs_seek() -> Result {
-    archive_io(&cmprss::Zip::default(), Some("zip extraction"))
+fn zip_path_and_reader_unpack() -> Result {
+    archive_io(&cmprss::Zip::default())
 }
 
 #[cfg(feature = "sevenz")]
 #[test]
-fn sevenz_path_unpack_reader_needs_seek() -> Result {
-    archive_io(&cmprss::SevenZ::default(), Some("7z extraction"))
+fn sevenz_path_and_reader_unpack() -> Result {
+    archive_io(&cmprss::SevenZ::default())
 }

@@ -6,6 +6,19 @@
 
 use std::path::Path;
 
+/// Spool a non-seekable archive to disk and return it rewound with its byte count.
+#[cfg(any(feature = "zip", feature = "sevenz"))]
+pub(super) fn spool_archive(
+    mut reader: impl std::io::Read,
+) -> std::io::Result<(std::fs::File, u64)> {
+    use std::io::{self, Seek};
+
+    let mut file = tempfile::tempfile()?;
+    let size = io::copy(&mut reader, &mut file)?;
+    file.rewind()?;
+    Ok((file, size))
+}
+
 /// Sum sizes of all regular files reachable from the given paths, recursing
 /// into directories. Uses `fs::metadata` (follows symlinks) so that the
 /// file-vs-directory judgment matches `Path::is_file` / `Path::is_dir`
