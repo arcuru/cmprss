@@ -9,7 +9,7 @@ use crate::utils::{CommonArgs, LevelArgs};
 #[cfg(feature = "cli")]
 use clap::Args;
 use flate2::write::GzEncoder;
-use flate2::{Compression, read::GzDecoder};
+use flate2::{Compression, read::MultiGzDecoder};
 use std::io::{self, Read, Write};
 
 #[cfg(feature = "cli")]
@@ -80,7 +80,7 @@ impl StreamCodec for Gzip {
     }
 
     fn decoder(&self, inner: Box<dyn Read + Send>) -> io::Result<Box<dyn Read + Send>> {
-        Ok(Box::new(GzDecoder::new(inner)))
+        Ok(Box::new(MultiGzDecoder::new(inner)))
     }
 }
 
@@ -298,7 +298,7 @@ mod tests {
         concat_file.write_all(&archive2_data)?;
         concat_file.flush()?;
 
-        // Extract the concatenated archive - this should yield the first file's contents
+        // Extract the concatenated archive in member order.
         let output_path = temp_dir.path().join("output.txt");
 
         compressor.extract(
@@ -306,9 +306,8 @@ mod tests {
             CmprssOutput::Path(output_path.clone()),
         )?;
 
-        // Verify the result is the first file's content
         let output_data = fs::read_to_string(output_path)?;
-        assert_eq!(output_data, test_data1);
+        assert_eq!(output_data, format!("{test_data1}{test_data2}"));
 
         Ok(())
     }

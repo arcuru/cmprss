@@ -248,6 +248,9 @@ pub trait StreamWriter: Write + Send {
 /// `async-compression`'s encoders/decoders compose asynchronously.
 pub trait StreamCodec: Send + Sync {
     fn encoder(&self, inner: Box<dyn StreamWriter>) -> io::Result<Box<dyn StreamWriter>>;
+    /// Wrap an encoded input for streaming extraction. For gzip, bzip2, and xz,
+    /// read to EOF to decode all members and validate the entire stream.
+    /// A read error can occur after some decoded bytes have been returned.
     fn decoder(&self, inner: Box<dyn Read + Send>) -> io::Result<Box<dyn Read + Send>>;
 }
 
@@ -328,6 +331,10 @@ pub trait Compressor: CompressorClone + Send + Sync {
 
     fn compress(&self, input: CmprssInput, output: CmprssOutput) -> Result;
 
+    /// Extract into the destination. The gzip, bzip2, and xz codecs consume
+    /// the input through EOF, writing every member in order. They reject
+    /// invalid tails; xz accepts zero padding in multiples of four bytes
+    /// between streams and at EOF. An error may leave partial output.
     fn extract(&self, input: CmprssInput, output: CmprssOutput) -> Result;
 
     /// Append the input to an existing archive pointed at by `output`.

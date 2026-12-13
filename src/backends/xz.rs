@@ -12,6 +12,7 @@ use crate::{
 use clap::Args;
 use std::io::{self, Read, Write};
 use xz2::read::XzDecoder;
+use xz2::stream::{CONCATENATED, Stream};
 use xz2::write::XzEncoder;
 
 #[cfg(feature = "cli")]
@@ -77,7 +78,9 @@ impl StreamCodec for Xz {
     }
 
     fn decoder(&self, inner: Box<dyn Read + Send>) -> io::Result<Box<dyn Read + Send>> {
-        Ok(Box::new(XzDecoder::new(inner)))
+        // The xz2 multi-decoder autodetects legacy LZMA too; accept only xz here.
+        let stream = Stream::new_stream_decoder(u64::MAX, CONCATENATED)?;
+        Ok(Box::new(XzDecoder::new_stream(inner, stream)))
     }
 }
 
