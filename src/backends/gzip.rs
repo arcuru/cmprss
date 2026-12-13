@@ -179,6 +179,63 @@ mod tests {
         test_compression(&compressor)
     }
 
+    #[test]
+    fn compress_rejects_empty_paths() -> Result {
+        let dir = tempdir()?;
+        let output = dir.path().join("output.gz");
+        Gzip::default()
+            .compress(
+                CmprssInput::Path(vec![]),
+                CmprssOutput::Path(output.clone()),
+            )
+            .expect_err("compress should reject an empty path list");
+        assert!(!output.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn extract_rejects_empty_paths() -> Result {
+        let dir = tempdir()?;
+        let output = dir.path().join("output.txt");
+        Gzip::default()
+            .extract(
+                CmprssInput::Path(vec![]),
+                CmprssOutput::Path(output.clone()),
+            )
+            .expect_err("extract should reject an empty path list");
+        assert!(!output.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn gzip_rejects_multiple_paths() -> Result {
+        let dir = tempdir()?;
+        let output = dir.path().join("output");
+        let paths = vec![dir.path().join("first"), dir.path().join("second")];
+        let gzip = Gzip::default();
+        let error = gzip
+            .compress(
+                CmprssInput::Path(paths.clone()),
+                CmprssOutput::Path(output.clone()),
+            )
+            .expect_err("compress should reject multiple paths");
+        assert_eq!(
+            error.to_string(),
+            "Multiple input files not supported for Gzip"
+        );
+        assert!(!output.exists());
+
+        let error = gzip
+            .extract(CmprssInput::Path(paths), CmprssOutput::Path(output.clone()))
+            .expect_err("extract should reject multiple paths");
+        assert_eq!(
+            error.to_string(),
+            "Multiple input files not supported for Gzip"
+        );
+        assert!(!output.exists());
+        Ok(())
+    }
+
     /// Test fast compression level
     #[test]
     fn test_gzip_fast_compression() -> Result {
