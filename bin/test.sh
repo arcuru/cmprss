@@ -3,6 +3,10 @@ set -euo pipefail
 
 # Test functionality of cmprss by comparing it with the official tools
 
+# Fall back to the checkout containing this script when direnv is not active.
+if [[ ! -v PRJ_ROOT ]]; then
+  PRJ_ROOT=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+fi
 CACHE_DIR="${PRJ_ROOT}/.cache"
 
 # Create a tmp directory and cd into it

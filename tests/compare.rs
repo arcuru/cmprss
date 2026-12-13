@@ -13,14 +13,25 @@ mod compare {
 
         /// Asserts that the two directories are identical
         pub fn assert_directory(left: PathBuf, right: PathBuf) {
-            let left_entries = std::fs::read_dir(left).unwrap();
-            let right_entries = std::fs::read_dir(right).unwrap();
+            let left_entries = std::fs::read_dir(&left).unwrap();
+            let right_entries = std::fs::read_dir(&right).unwrap();
 
             // Fix the sorting of entries, as it's platform dependent
             let mut left_entries: Vec<_> = left_entries.map(|entry| entry.unwrap()).collect();
             let mut right_entries: Vec<_> = right_entries.map(|entry| entry.unwrap()).collect();
             left_entries.sort_by_key(|entry| entry.file_name());
             right_entries.sort_by_key(|entry| entry.file_name());
+
+            // The zip below only compares paired entries, so an empty side would
+            // compare nothing and pass. Require equal counts to catch missing and
+            // extra entries.
+            assert_eq!(
+                left_entries.len(),
+                right_entries.len(),
+                "entry count mismatch between {} and {}",
+                left.display(),
+                right.display()
+            );
 
             for (left_entry, right_entry) in left_entries.iter().zip(right_entries) {
                 assert_eq!(left_entry.file_name(), right_entry.file_name());
@@ -60,23 +71,33 @@ mod compare {
 
         fn tar_dir(dir: PathBuf, archive: PathBuf) {
             // The current directory matters, as tar uses the relative path for the paths inside the tar file
-            std::process::Command::new("tar")
+            let output = std::process::Command::new("tar")
                 .arg("cf")
                 .arg(archive.to_str().unwrap())
                 .arg(dir.file_name().unwrap())
                 .current_dir(dir.parent().unwrap())
                 .output()
-                .expect("Failed to execute command");
+                .expect("Failed to execute tar");
+            assert!(
+                output.status.success(),
+                "tar cf failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
         }
 
         fn untar_archive(archive: PathBuf, output_dir: PathBuf) {
-            std::process::Command::new("tar")
+            let output = std::process::Command::new("tar")
                 .arg("xf")
                 .arg(archive.to_str().unwrap())
                 .arg("-C")
                 .arg(output_dir.to_str().unwrap())
                 .output()
-                .expect("Failed to execute command");
+                .expect("Failed to execute tar");
+            assert!(
+                output.status.success(),
+                "tar xf failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
         }
 
         fn cmprss_dir(dir: PathBuf, archive: PathBuf) {
@@ -178,6 +199,53 @@ mod compare {
 
             // Now compare the two directories
             utils::assert_directory(output_dir.to_path_buf(), tmpdir.to_path_buf());
+        }
+
+        // Negative controls for the helpers above: each must fail on the
+        // corrupted input it guards against, so a helper regression that
+        // silently passes cannot go unnoticed.
+
+        #[test]
+        #[should_panic(expected = "entry count mismatch")]
+        fn assert_directory_fails_on_missing_entries() {
+            let expected = assert_fs::TempDir::new().unwrap();
+            let extracted = assert_fs::TempDir::new().unwrap();
+            utils::create_random_files(expected.to_path_buf(), 3);
+
+            // The extraction stayed empty; zip would compare nothing and pass
+            utils::assert_directory(extracted.to_path_buf(), expected.to_path_buf());
+        }
+
+        #[test]
+        #[should_panic(expected = "entry count mismatch")]
+        fn assert_directory_fails_on_extra_entries() {
+            let expected = assert_fs::TempDir::new().unwrap();
+            let extracted = assert_fs::TempDir::new().unwrap();
+            utils::create_random_files(expected.to_path_buf(), 2);
+            utils::create_random_files(extracted.to_path_buf(), 3);
+
+            utils::assert_directory(extracted.to_path_buf(), expected.to_path_buf());
+        }
+
+        #[test]
+        #[should_panic(expected = "tar cf failed")]
+        fn tar_dir_fails_on_nonzero_tar_exit() {
+            let working_dir = assert_fs::TempDir::new().unwrap();
+            let archive = working_dir.child("missing.tar").to_path_buf();
+
+            // The directory does not exist, so tar exits nonzero
+            tar_dir(working_dir.child("absent").to_path_buf(), archive);
+        }
+
+        #[test]
+        #[should_panic(expected = "tar xf failed")]
+        fn untar_archive_fails_on_nonzero_tar_exit() {
+            let working_dir = assert_fs::TempDir::new().unwrap();
+            let archive = working_dir.child("garbage.tar").to_path_buf();
+            let output_dir = assert_fs::TempDir::new().unwrap();
+            std::fs::write(&archive, b"not a tar archive").unwrap();
+
+            untar_archive(archive, output_dir.to_path_buf());
         }
     }
 }

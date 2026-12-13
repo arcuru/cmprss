@@ -20,18 +20,19 @@ use std::io::{self, BufReader, BufWriter, Read, Write};
 /// pipeline-internal `Reader` (in which case progress should be suppressed in
 /// this stage — the innermost stage owns the bar).
 ///
-/// Bails when multiple input paths are given, or when a path input is a
-/// directory — single-stream codecs operate on exactly one byte stream.
+/// Path inputs must contain exactly one file — single-stream codecs operate
+/// on exactly one byte stream.
 pub fn open_input(
     input: CmprssInput,
     name: &str,
 ) -> Result<(Box<dyn Read + Send>, Option<u64>, bool)> {
     match input {
         CmprssInput::Path(paths) => {
-            if paths.len() > 1 {
-                bail!("Multiple input files not supported for {name}");
-            }
-            let path = &paths[0];
+            let path = match paths.as_slice() {
+                [path] => path,
+                [] => bail!("{name} expects a single input file"),
+                _ => bail!("Multiple input files not supported for {name}"),
+            };
             if path.is_dir() {
                 bail!("{name} does not operate on directories; specify a file instead");
             }

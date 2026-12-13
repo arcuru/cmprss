@@ -38,6 +38,82 @@ mod force {
         Ok(())
     }
 
+    #[test]
+    fn refuses_overwrite_when_inferring_compression_output()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let working_dir = create_working_dir()?;
+        let input = working_dir.child("input.txt");
+        let archive = working_dir.child("input.txt.gz");
+        input.write_str("the real payload")?;
+        archive.write_str("sentinel archive")?;
+
+        Command::cargo_bin("cmprss")?
+            .current_dir(&working_dir)
+            .args(["gzip", "--ignore-pipes", "input.txt"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("already exists"));
+        archive.assert("sentinel archive");
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_overwrite_when_inferring_extraction_output() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let working_dir = create_working_dir()?;
+        let input = working_dir.child("input.txt");
+        input.write_str("the real payload")?;
+
+        Command::cargo_bin("cmprss")?
+            .current_dir(&working_dir)
+            .args(["gzip", "--ignore-pipes", "input.txt"])
+            .assert()
+            .success();
+        input.write_str("sentinel input")?;
+
+        let mut extract = Command::cargo_bin("cmprss")?;
+        extract
+            .current_dir(&working_dir)
+            .args(["--ignore-pipes", "-i", "input.txt.gz"]);
+        extract
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("already exists"));
+        input.assert("sentinel input");
+
+        std::fs::remove_file(&input)?;
+        extract.assert().success();
+        input.assert("the real payload");
+
+        input.write_str("sentinel input")?;
+        extract.arg("--force").assert().success();
+        input.assert("the real payload");
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_overwrite_of_inferred_compound_output() -> Result<(), Box<dyn std::error::Error>> {
+        let working_dir = create_working_dir()?;
+        let output = working_dir.child("payload.txt");
+        output.write_str("the real payload")?;
+
+        Command::cargo_bin("cmprss")?
+            .current_dir(&working_dir)
+            .args(["payload.txt", "payload.txt.gz.xz"])
+            .assert()
+            .success();
+        output.write_str("sentinel compound output")?;
+
+        Command::cargo_bin("cmprss")?
+            .current_dir(&working_dir)
+            .args(["--ignore-pipes", "payload.txt.gz.xz"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("already exists"));
+        output.assert("sentinel compound output");
+        Ok(())
+    }
+
     /// With --force, cmprss overwrites an existing -o target.
     #[test]
     fn overwrites_with_force_explicit_output() -> Result<(), Box<dyn std::error::Error>> {
