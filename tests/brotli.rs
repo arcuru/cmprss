@@ -1,15 +1,13 @@
 #![cfg(all(feature = "brotli", feature = "cli"))]
 
 use assert_cmd::prelude::*;
-use assert_fs::prelude::*;
+use assert_fs::{TempDir, prelude::*};
 use predicates::prelude::*;
-use std::{
-    fs::File,
-    process::{Command, Stdio},
-};
+use std::{fs::File, process::Stdio};
 
-mod common;
-use common::*;
+#[path = "support/stream_cli.rs"]
+mod stream_cli;
+use stream_cli::{PAYLOAD, command, roundtrip_input};
 
 mod brotli {
     use super::*;
@@ -27,32 +25,26 @@ mod brotli {
         /// ```
         #[test]
         fn explicit() -> Result<(), Box<dyn std::error::Error>> {
-            let file = create_test_file("test.txt", "garbage data for testing")?;
-            let working_dir = create_working_dir()?;
-            let archive = working_dir.child("test.txt.br");
+            let file = roundtrip_input()?;
+            let cwd = TempDir::new()?;
+            let archive = cwd.child("test.txt.br");
             archive.assert(predicate::path::missing());
 
-            let mut compress = Command::cargo_bin("cmprss")?;
-            compress
-                .current_dir(&working_dir)
-                .arg("brotli")
+            command("brotli", &cwd)?
                 .arg(file.path())
-                .arg(archive.path());
-            compress.assert().success();
+                .arg(archive.path())
+                .assert()
+                .success();
             archive.assert(predicate::path::is_file());
 
-            let mut extract = Command::cargo_bin("cmprss")?;
-            extract
-                .current_dir(&working_dir)
-                .arg("brotli")
+            command("brotli", &cwd)?
                 .arg("--ignore-pipes")
                 .arg("--extract")
-                .arg(archive.path());
-            extract.assert().success();
+                .arg(archive.path())
+                .assert()
+                .success();
 
-            // Assert the files are identical
-            assert_files_equal(file.path(), &working_dir.child("test.txt"));
-
+            cwd.child("test.txt").assert(PAYLOAD);
             Ok(())
         }
 
@@ -66,31 +58,26 @@ mod brotli {
         /// ```
         #[test]
         fn alias() -> Result<(), Box<dyn std::error::Error>> {
-            let file = create_test_file("test.txt", "garbage data for the alias test")?;
-            let working_dir = create_working_dir()?;
-            let archive = working_dir.child("test.txt.br");
+            let file = roundtrip_input()?;
+            let cwd = TempDir::new()?;
+            let archive = cwd.child("test.txt.br");
 
-            let mut compress = Command::cargo_bin("cmprss")?;
-            compress
-                .current_dir(&working_dir)
-                .arg("br")
+            command("br", &cwd)?
                 .arg(file.path())
-                .arg(archive.path());
-            compress.assert().success();
+                .arg(archive.path())
+                .assert()
+                .success();
             archive.assert(predicate::path::is_file());
 
-            let output = working_dir.child("out.txt");
-            let mut extract = Command::cargo_bin("cmprss")?;
-            extract
-                .current_dir(&working_dir)
-                .arg("br")
+            let output = cwd.child("out.txt");
+            command("br", &cwd)?
                 .arg("--extract")
                 .arg(archive.path())
-                .arg(output.path());
-            extract.assert().success();
+                .arg(output.path())
+                .assert()
+                .success();
 
-            assert_files_equal(file.path(), output.path());
-
+            output.assert(PAYLOAD);
             Ok(())
         }
 
@@ -104,33 +91,26 @@ mod brotli {
         /// ```
         #[test]
         fn stdin() -> Result<(), Box<dyn std::error::Error>> {
-            let file = create_test_file("test.txt", "garbage data for testing")?;
-            let working_dir = create_working_dir()?;
-            let archive = working_dir.child("test.txt.br");
+            let file = roundtrip_input()?;
+            let cwd = TempDir::new()?;
+            let archive = cwd.child("test.txt.br");
             archive.assert(predicate::path::missing());
 
-            // Pipe file to stdin
-            let mut compress = Command::cargo_bin("cmprss")?;
-            compress
-                .current_dir(&working_dir)
-                .arg("brotli")
+            command("brotli", &cwd)?
                 .arg("test.txt.br")
-                .stdin(Stdio::from(File::open(file.path())?));
-            compress.assert().success();
+                .stdin(Stdio::from(File::open(file.path())?))
+                .assert()
+                .success();
             archive.assert(predicate::path::is_file());
 
-            let mut extract = Command::cargo_bin("cmprss")?;
-            extract
-                .current_dir(&working_dir)
-                .arg("brotli")
+            command("brotli", &cwd)?
                 .stdin(Stdio::from(File::open(archive.path())?))
                 .arg("--extract")
-                .arg("out.txt");
-            extract.assert().success();
+                .arg("out.txt")
+                .assert()
+                .success();
 
-            // Assert the files are identical
-            assert_files_equal(file.path(), &working_dir.child("out.txt"));
-
+            cwd.child("out.txt").assert(PAYLOAD);
             Ok(())
         }
 
@@ -144,37 +124,30 @@ mod brotli {
         /// ```
         #[test]
         fn stdout() -> Result<(), Box<dyn std::error::Error>> {
-            let file = create_test_file("test.txt", "garbage data for testing")?;
-            let working_dir = create_working_dir()?;
-            let archive = working_dir.child("test.txt.br");
+            let file = roundtrip_input()?;
+            let cwd = TempDir::new()?;
+            let archive = cwd.child("test.txt.br");
             archive.assert(predicate::path::missing());
 
-            // Compress file to stdout
-            let mut compress = Command::cargo_bin("cmprss")?;
-            compress
-                .current_dir(&working_dir)
-                .arg("brotli")
+            command("brotli", &cwd)?
                 .arg(file.path())
-                .stdout(Stdio::from(File::create(archive.path())?));
-            compress.assert().success();
+                .stdout(Stdio::from(File::create(archive.path())?))
+                .assert()
+                .success();
             archive.assert(predicate::path::is_file());
 
-            let output = working_dir.child("out.txt");
+            let output = cwd.child("out.txt");
             output.assert(predicate::path::missing());
 
-            let mut extract = Command::cargo_bin("cmprss")?;
-            extract
-                .current_dir(&working_dir)
-                .arg("brotli")
+            command("brotli", &cwd)?
                 .arg("--extract")
                 .arg(archive.path())
-                .stdout(Stdio::from(File::create(output.path())?));
-            extract.assert().success();
+                .stdout(Stdio::from(File::create(output.path())?))
+                .assert()
+                .success();
             output.assert(predicate::path::is_file());
 
-            // Assert the files are identical
-            assert_files_equal(file.path(), output.path());
-
+            output.assert(PAYLOAD);
             Ok(())
         }
 
@@ -188,36 +161,30 @@ mod brotli {
         /// ```
         #[test]
         fn with_level() -> Result<(), Box<dyn std::error::Error>> {
-            let file = create_test_file("test.txt", "garbage data for testing")?;
-            let working_dir = create_working_dir()?;
-            let archive = working_dir.child("test.txt.br");
+            let file = roundtrip_input()?;
+            let cwd = TempDir::new()?;
+            let archive = cwd.child("test.txt.br");
             archive.assert(predicate::path::missing());
 
-            let mut compress = Command::cargo_bin("cmprss")?;
-            compress
-                .current_dir(&working_dir)
-                .arg("brotli")
+            command("brotli", &cwd)?
                 .arg("--level")
                 .arg("11")
                 .arg(file.path())
-                .arg(archive.path());
-            compress.assert().success();
+                .arg(archive.path())
+                .assert()
+                .success();
             archive.assert(predicate::path::is_file());
 
-            let output = working_dir.child("test.txt");
+            let output = cwd.child("test.txt");
 
-            let mut extract = Command::cargo_bin("cmprss")?;
-            extract
-                .current_dir(&working_dir)
-                .arg("brotli")
+            command("brotli", &cwd)?
                 .arg("--extract")
                 .arg(archive.path())
-                .arg(output.path());
-            extract.assert().success();
+                .arg(output.path())
+                .assert()
+                .success();
 
-            // Assert the files are identical
-            assert_files_equal(file.path(), output.path());
-
+            output.assert(PAYLOAD);
             Ok(())
         }
     }

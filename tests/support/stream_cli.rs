@@ -23,6 +23,8 @@ pub fn command(codec: &str, cwd: &TempDir) -> Result<Command, assert_cmd::cargo:
     Ok(cmd)
 }
 
+// Only the xz and bzip2 targets use the independent-archive stdout check.
+#[allow(dead_code)]
 pub fn assert_extract_stdout(
     codec: &str,
     archive_name: &str,

@@ -1,28 +1,25 @@
 #![cfg(all(feature = "gzip", feature = "cli"))]
 
 use assert_cmd::prelude::*;
-use assert_fs::prelude::*;
+use assert_fs::{TempDir, prelude::*};
 use predicates::prelude::*;
-use std::{
-    fs::File,
-    process::{Command, Stdio},
-};
+use std::{fs::File, process::Stdio};
 
-mod common;
-use common::*;
+#[path = "support/stream_cli.rs"]
+mod stream_cli;
+use stream_cli::{PAYLOAD, command, roundtrip_input};
 
 mod gzip {
     use super::*;
 
     #[test]
     fn rejects_invalid_chunk_size() -> Result<(), Box<dyn std::error::Error>> {
-        let input = create_test_file("test.txt", "garbage data for testing")?;
-        let working_dir = create_working_dir()?;
-        let archive = working_dir.child("test.txt.gz");
+        let input = roundtrip_input()?;
+        let cwd = TempDir::new()?;
+        let archive = cwd.child("test.txt.gz");
 
-        Command::cargo_bin("cmprss")?
-            .current_dir(&working_dir)
-            .args(["gzip", "--chunk-size", "k", "--ignore-pipes"])
+        command("gzip", &cwd)?
+            .args(["--chunk-size", "k", "--ignore-pipes"])
             .arg(input.path())
             .arg(archive.path())
             .assert()
@@ -48,33 +45,26 @@ mod gzip {
         /// ```
         #[test]
         fn stdin() -> Result<(), Box<dyn std::error::Error>> {
-            let file = create_test_file("test.txt", "garbage data for testing")?;
-            let working_dir = create_working_dir()?;
-            let archive = working_dir.child("test.txt.gz");
+            let file = roundtrip_input()?;
+            let cwd = TempDir::new()?;
+            let archive = cwd.child("test.txt.gz");
             archive.assert(predicate::path::missing());
 
-            // Pipe file to stdin
-            let mut compress = Command::cargo_bin("cmprss")?;
-            compress
-                .current_dir(&working_dir)
-                .arg("gzip")
+            command("gzip", &cwd)?
                 .arg("test.txt.gz")
-                .stdin(Stdio::from(File::open(file.path())?));
-            compress.assert().success();
+                .stdin(Stdio::from(File::open(file.path())?))
+                .assert()
+                .success();
             archive.assert(predicate::path::is_file());
 
-            let mut extract = Command::cargo_bin("cmprss")?;
-            extract
-                .current_dir(&working_dir)
-                .arg("gzip")
+            command("gzip", &cwd)?
                 .arg("--ignore-pipes")
                 .arg("--extract")
-                .arg(archive.path());
-            extract.assert().success();
+                .arg(archive.path())
+                .assert()
+                .success();
 
-            // Assert the files are identical
-            assert_files_equal(file.path(), &working_dir.child("test.txt"));
-
+            cwd.child("test.txt").assert(PAYLOAD);
             Ok(())
         }
 
@@ -88,33 +78,26 @@ mod gzip {
         /// ```
         #[test]
         fn inferred_output_filenames() -> Result<(), Box<dyn std::error::Error>> {
-            let file = create_test_file("test.txt", "garbage data for testing")?;
-            let working_dir = create_working_dir()?;
-            let archive = working_dir.child("archive.gz"); // default filename
+            let file = roundtrip_input()?;
+            let cwd = TempDir::new()?;
+            let archive = cwd.child("archive.gz"); // default filename
             archive.assert(predicate::path::missing());
 
-            // Pipe file to stdin
-            let mut compress = Command::cargo_bin("cmprss")?;
-            compress
-                .current_dir(&working_dir)
-                .arg("gzip")
+            command("gzip", &cwd)?
                 .arg("--ignore-stdout")
-                .stdin(Stdio::from(File::open(file.path())?));
-            compress.assert().success();
+                .stdin(Stdio::from(File::open(file.path())?))
+                .assert()
+                .success();
             archive.assert(predicate::path::is_file());
 
-            let mut extract = Command::cargo_bin("cmprss")?;
-            extract
-                .current_dir(&working_dir)
-                .arg("gzip")
+            command("gzip", &cwd)?
                 .arg("--ignore-pipes")
                 .arg("--extract")
-                .arg(archive.path());
-            extract.assert().success();
+                .arg(archive.path())
+                .assert()
+                .success();
 
-            // Assert the files are identical
-            assert_files_equal(file.path(), &working_dir.child("archive"));
-
+            cwd.child("archive").assert(PAYLOAD);
             Ok(())
         }
     }

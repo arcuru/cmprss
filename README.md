@@ -200,12 +200,14 @@ Run the public library smoke tests without the CLI using `cargo nextest run --no
 
 Test coverage can be measured using `cargo llvm-cov report` and `cargo tarpaulin`.
 
-Run the CLI routing tests for each of these codecs in isolation:
+Run a stream CLI routing suite in isolation by using the codec for both the feature and the test target:
 
 ```bash
 cargo nextest run --no-default-features --features cli,xz --test xz
 cargo nextest run --no-default-features --features cli,bzip2 --test bzip2
+cargo nextest run --no-default-features --features cli,gzip --test gzip
 ```
 
-Use `-E 'test(extract_to_stdout)'` with either command to select captured-stdout extraction only.
-The older `roundtrip::stdout` cases still redirect compression to a file and extract to a positional output path.
+Use `-E 'test(extract_to_stdout)'` with `xz` or `bzip2` to select captured-stdout extraction only.
+Those codecs' `roundtrip::stdout` cases redirect compression to a file and extract to a positional output path.
+The `brotli`, `lz4`, `lzma`, `snappy` and `zstd` cases with that name redirect stdout in both directions.
