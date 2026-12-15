@@ -196,4 +196,6 @@ A script to help create conforming commits is provided in `bin/commit.sh`, or vi
 
 PRs that improve the test coverage are encouraged.
 
+Run the public library smoke tests without the CLI using `cargo nextest run --no-default-features --features full --test library`. Replace `full` with `gzip,tar` to test the feature set used in the library example above.
+
 Test coverage can be measured using `cargo llvm-cov report` and `cargo tarpaulin`.
