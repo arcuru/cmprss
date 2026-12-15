@@ -197,3 +197,13 @@ A script to help create conforming commits is provided in `bin/commit.sh`, or vi
 PRs that improve the test coverage are encouraged.
 
 Test coverage can be measured using `cargo llvm-cov report` and `cargo tarpaulin`.
+
+Run the CLI routing tests for each of these codecs in isolation:
+
+```bash
+cargo nextest run --no-default-features --features cli,xz --test xz
+cargo nextest run --no-default-features --features cli,bzip2 --test bzip2
+```
+
+Use `-E 'test(extract_to_stdout)'` with either command to select captured-stdout extraction only.
+The older `roundtrip::stdout` cases still redirect compression to a file and extract to a positional output path.
