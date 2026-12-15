@@ -1,140 +1,94 @@
 #![cfg(all(feature = "xz", feature = "cli"))]
 
-use assert_cmd::prelude::*;
-use assert_fs::prelude::*;
-use predicates::prelude::*;
-use std::{
-    fs::File,
-    process::{Command, Stdio},
-};
-
-mod common;
-use common::*;
+#[path = "support/stream_cli.rs"]
+mod stream_cli;
 
 mod xz {
-    use super::*;
+    use super::stream_cli::{PAYLOAD, assert_extract_stdout};
+    use std::io::Write;
+
+    #[test]
+    fn extract_to_stdout() -> Result<(), Box<dyn std::error::Error>> {
+        let mut encoder = xz2::write::XzEncoder::new(Vec::new(), 1);
+        encoder.write_all(PAYLOAD)?;
+        assert_extract_stdout("xz", "sample.xz", &encoder.finish()?)
+    }
 
     mod roundtrip {
-        use super::*;
+        use crate::stream_cli::{PAYLOAD, command, roundtrip_input};
+        use assert_cmd::prelude::*;
+        use assert_fs::{TempDir, prelude::*};
+        use predicates::prelude::*;
+        use std::{fs::File, process::Stdio};
 
-        /// Xz roundtrip using files
-        /// Compressing: input = test.txt, output = test.txt.xz
-        /// Extracting:  input = test.txt.xz, output = test.txt
-        ///
-        /// ``` bash
-        /// cmprss xz test.txt test.txt.xz
-        /// cmprss xz --extract --ignore-pipes test.txt.xz
-        /// ```
         #[test]
         fn explicit() -> Result<(), Box<dyn std::error::Error>> {
-            let file = create_test_file("test.txt", "garbage data for testing")?;
-            let working_dir = create_working_dir()?;
-            let archive = working_dir.child("test.txt.xz");
+            let input = roundtrip_input()?;
+            let cwd = TempDir::new()?;
+            let archive = cwd.child("test.txt.xz");
             archive.assert(predicate::path::missing());
 
-            let mut compress = Command::cargo_bin("cmprss")?;
-            compress
-                .current_dir(&working_dir)
-                .arg("xz")
-                .arg(file.path())
-                .arg(archive.path());
-            compress.assert().success();
+            command("xz", &cwd)?
+                .arg(input.path())
+                .arg(archive.path())
+                .assert()
+                .success();
             archive.assert(predicate::path::is_file());
 
-            let mut extract = Command::cargo_bin("cmprss")?;
-            extract
-                .current_dir(&working_dir)
-                .arg("xz")
-                .arg("--ignore-pipes")
-                .arg("--extract")
-                .arg(archive.path());
-            extract.assert().success();
-
-            // Assert the files are identical
-            assert_files_equal(file.path(), &working_dir.child("test.txt"));
-
+            command("xz", &cwd)?
+                .args(["--ignore-pipes", "--extract"])
+                .arg(archive.path())
+                .assert()
+                .success();
+            cwd.child("test.txt").assert(PAYLOAD);
             Ok(())
         }
 
-        /// Xz roundtrip using stdin
-        /// Compressing: input = stdin, output = test.txt.xz
-        /// Extracting:  input = stdin(test.txt.xz), output = test.txt
-        ///
-        /// ``` bash
-        /// cat test.txt | cmprss xz test.txt.xz
-        /// cat test.txt.xz | cmprss xz --extract out.txt
-        /// ```
         #[test]
         fn stdin() -> Result<(), Box<dyn std::error::Error>> {
-            let file = create_test_file("test.txt", "garbage data for testing")?;
-            let working_dir = create_working_dir()?;
-            let archive = working_dir.child("test.txt.xz");
+            let input = roundtrip_input()?;
+            let cwd = TempDir::new()?;
+            let archive = cwd.child("test.txt.xz");
             archive.assert(predicate::path::missing());
 
-            // Pipe file to stdin
-            let mut compress = Command::cargo_bin("cmprss")?;
-            compress
-                .current_dir(&working_dir)
-                .arg("xz")
+            command("xz", &cwd)?
                 .arg("test.txt.xz")
-                .stdin(Stdio::from(File::open(file.path())?));
-            compress.assert().success();
+                .stdin(Stdio::from(File::open(input.path())?))
+                .assert()
+                .success();
             archive.assert(predicate::path::is_file());
 
-            let mut extract = Command::cargo_bin("cmprss")?;
-            extract
-                .current_dir(&working_dir)
-                .arg("xz")
+            command("xz", &cwd)?
                 .stdin(Stdio::from(File::open(archive.path())?))
-                .arg("--extract")
-                .arg("out.txt");
-            extract.assert().success();
-
-            // Assert the files are identical
-            assert_files_equal(file.path(), &working_dir.child("out.txt"));
-
+                .args(["--extract", "out.txt"])
+                .assert()
+                .success();
+            cwd.child("out.txt").assert(PAYLOAD);
             Ok(())
         }
 
-        /// Xz roundtrip using stdout
-        /// Compressing: input = test.txt, output = stdout
-        /// Extracting:  input = test.txt.xz, output = stdout
-        ///
-        /// ``` bash
-        /// cmprss xz test.txt > test.txt.xz
-        /// cmprss xz --extract test.txt.xz > out.txt
-        /// ```
+        // The legacy stdout case redirects compression, then extracts to a positional file.
         #[test]
         fn stdout() -> Result<(), Box<dyn std::error::Error>> {
-            let file = create_test_file("test.txt", "garbage data for testing")?;
-            let working_dir = create_working_dir()?;
-            let archive = working_dir.child("test.txt.xz");
+            let input = roundtrip_input()?;
+            let cwd = TempDir::new()?;
+            let archive = cwd.child("test.txt.xz");
             archive.assert(predicate::path::missing());
 
-            // Compress file to stdout
-            let mut compress = Command::cargo_bin("cmprss")?;
-            compress
-                .current_dir(&working_dir)
-                .arg("xz")
-                .arg(file.path())
-                .stdout(Stdio::from(File::create(archive.path())?));
-            compress.assert().success();
+            command("xz", &cwd)?
+                .arg(input.path())
+                .stdout(Stdio::from(File::create(archive.path())?))
+                .assert()
+                .success();
             archive.assert(predicate::path::is_file());
 
-            // Extract file to stdout
-            let mut extract = Command::cargo_bin("cmprss")?;
-            extract
-                .current_dir(&working_dir)
-                .arg("xz")
-                .arg("--ignore-stdin")
-                .arg("--extract")
+            command("xz", &cwd)?
+                .args(["--ignore-stdin", "--extract"])
                 .arg(archive.path())
-                .arg("out.txt");
-            extract.assert().success();
-
-            // Assert the files are identical
-            assert_files_equal(file.path(), &working_dir.child("out.txt"));
-
+                .arg("out.txt")
+                .assert()
+                .success();
+            cwd.child("out.txt").assert(PAYLOAD);
             Ok(())
         }
     }

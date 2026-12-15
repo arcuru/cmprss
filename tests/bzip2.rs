@@ -1,140 +1,94 @@
 #![cfg(all(feature = "bzip2", feature = "cli"))]
 
-use assert_cmd::prelude::*;
-use assert_fs::prelude::*;
-use predicates::prelude::*;
-use std::{
-    fs::File,
-    process::{Command, Stdio},
-};
-
-mod common;
-use common::*;
+#[path = "support/stream_cli.rs"]
+mod stream_cli;
 
 mod bzip2 {
-    use super::*;
+    use super::stream_cli::{PAYLOAD, assert_extract_stdout};
+    use std::io::Write;
+
+    #[test]
+    fn extract_to_stdout() -> Result<(), Box<dyn std::error::Error>> {
+        let mut encoder = ::bzip2::write::BzEncoder::new(Vec::new(), ::bzip2::Compression::fast());
+        encoder.write_all(PAYLOAD)?;
+        assert_extract_stdout("bzip2", "sample.bz2", &encoder.finish()?)
+    }
 
     mod roundtrip {
-        use super::*;
+        use crate::stream_cli::{PAYLOAD, command, roundtrip_input};
+        use assert_cmd::prelude::*;
+        use assert_fs::{TempDir, prelude::*};
+        use predicates::prelude::*;
+        use std::{fs::File, process::Stdio};
 
-        /// Bzip2 roundtrip using files
-        /// Compressing: input = test.txt, output = test.txt.bz2
-        /// Extracting:  input = test.txt.bz2, output = test.txt
-        ///
-        /// ``` bash
-        /// cmprss bzip2 test.txt test.txt.bz2
-        /// cmprss bzip2 --extract --ignore-pipes test.txt.bz2
-        /// ```
         #[test]
         fn explicit() -> Result<(), Box<dyn std::error::Error>> {
-            let file = create_test_file("test.txt", "garbage data for testing")?;
-            let working_dir = create_working_dir()?;
-            let archive = working_dir.child("test.txt.bz2");
+            let input = roundtrip_input()?;
+            let cwd = TempDir::new()?;
+            let archive = cwd.child("test.txt.bz2");
             archive.assert(predicate::path::missing());
 
-            let mut compress = Command::cargo_bin("cmprss")?;
-            compress
-                .current_dir(&working_dir)
-                .arg("bzip2")
-                .arg(file.path())
-                .arg(archive.path());
-            compress.assert().success();
+            command("bzip2", &cwd)?
+                .arg(input.path())
+                .arg(archive.path())
+                .assert()
+                .success();
             archive.assert(predicate::path::is_file());
 
-            let mut extract = Command::cargo_bin("cmprss")?;
-            extract
-                .current_dir(&working_dir)
-                .arg("bzip2")
-                .arg("--ignore-pipes")
-                .arg("--extract")
-                .arg(archive.path());
-            extract.assert().success();
-
-            // Assert the files are identical
-            assert_files_equal(file.path(), &working_dir.child("test.txt"));
-
+            command("bzip2", &cwd)?
+                .args(["--ignore-pipes", "--extract"])
+                .arg(archive.path())
+                .assert()
+                .success();
+            cwd.child("test.txt").assert(PAYLOAD);
             Ok(())
         }
 
-        /// Bzip2 roundtrip using stdin
-        /// Compressing: input = stdin, output = test.txt.bz2
-        /// Extracting:  input = stdin(test.txt.bz2), output = test.txt
-        ///
-        /// ``` bash
-        /// cat test.txt | cmprss bzip2 test.txt.bz2
-        /// cat test.txt.bz2 | cmprss bzip2 --extract out.txt
-        /// ```
         #[test]
         fn stdin() -> Result<(), Box<dyn std::error::Error>> {
-            let file = create_test_file("test.txt", "garbage data for testing")?;
-            let working_dir = create_working_dir()?;
-            let archive = working_dir.child("test.txt.bz2");
+            let input = roundtrip_input()?;
+            let cwd = TempDir::new()?;
+            let archive = cwd.child("test.txt.bz2");
             archive.assert(predicate::path::missing());
 
-            // Pipe file to stdin
-            let mut compress = Command::cargo_bin("cmprss")?;
-            compress
-                .current_dir(&working_dir)
-                .arg("bzip2")
+            command("bzip2", &cwd)?
                 .arg("test.txt.bz2")
-                .stdin(Stdio::from(File::open(file.path())?));
-            compress.assert().success();
+                .stdin(Stdio::from(File::open(input.path())?))
+                .assert()
+                .success();
             archive.assert(predicate::path::is_file());
 
-            let mut extract = Command::cargo_bin("cmprss")?;
-            extract
-                .current_dir(&working_dir)
-                .arg("bzip2")
+            command("bzip2", &cwd)?
                 .stdin(Stdio::from(File::open(archive.path())?))
-                .arg("--extract")
-                .arg("out.txt");
-            extract.assert().success();
-
-            // Assert the files are identical
-            assert_files_equal(file.path(), &working_dir.child("out.txt"));
-
+                .args(["--extract", "out.txt"])
+                .assert()
+                .success();
+            cwd.child("out.txt").assert(PAYLOAD);
             Ok(())
         }
 
-        /// Bzip2 roundtrip using stdout
-        /// Compressing: input = test.txt, output = stdout
-        /// Extracting:  input = test.txt.bz2, output = stdout
-        ///
-        /// ``` bash
-        /// cmprss bzip2 test.txt > test.txt.bz2
-        /// cmprss bzip2 --extract test.txt.bz2 > out.txt
-        /// ```
+        // The legacy stdout case redirects compression, then extracts to a positional file.
         #[test]
         fn stdout() -> Result<(), Box<dyn std::error::Error>> {
-            let file = create_test_file("test.txt", "garbage data for testing")?;
-            let working_dir = create_working_dir()?;
-            let archive = working_dir.child("test.txt.bz2");
+            let input = roundtrip_input()?;
+            let cwd = TempDir::new()?;
+            let archive = cwd.child("test.txt.bz2");
             archive.assert(predicate::path::missing());
 
-            // Compress file to stdout
-            let mut compress = Command::cargo_bin("cmprss")?;
-            compress
-                .current_dir(&working_dir)
-                .arg("bzip2")
-                .arg(file.path())
-                .stdout(Stdio::from(File::create(archive.path())?));
-            compress.assert().success();
+            command("bzip2", &cwd)?
+                .arg(input.path())
+                .stdout(Stdio::from(File::create(archive.path())?))
+                .assert()
+                .success();
             archive.assert(predicate::path::is_file());
 
-            // Extract file to stdout
-            let mut extract = Command::cargo_bin("cmprss")?;
-            extract
-                .current_dir(&working_dir)
-                .arg("bzip2")
-                .arg("--ignore-stdin")
-                .arg("--extract")
+            command("bzip2", &cwd)?
+                .args(["--ignore-stdin", "--extract"])
                 .arg(archive.path())
-                .arg("out.txt");
-            extract.assert().success();
-
-            // Assert the files are identical
-            assert_files_equal(file.path(), &working_dir.child("out.txt"));
-
+                .arg("out.txt")
+                .assert()
+                .success();
+            cwd.child("out.txt").assert(PAYLOAD);
             Ok(())
         }
     }
