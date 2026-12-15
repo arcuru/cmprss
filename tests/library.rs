@@ -1,7 +1,41 @@
-//! Public library registration smoke tests.
-//!
-//! Imports only crate-root public exports from `cmprss` without requiring the
-//! `cli` feature so every feature selection exercises the public lookup API.
+//! Public library smoke tests using only crate-root exports, without `cli`.
+
+#[cfg(any(feature = "tar", feature = "zip", feature = "sevenz"))]
+#[path = "library/archives.rs"]
+mod archives;
+
+#[cfg(any(
+    feature = "brotli",
+    feature = "bzip2",
+    feature = "gzip",
+    feature = "lz4",
+    feature = "lzma",
+    feature = "sevenz",
+    feature = "snappy",
+    feature = "tar",
+    feature = "xz",
+    feature = "zip",
+    feature = "zstd",
+))]
+#[path = "library/io.rs"]
+mod io;
+
+#[cfg(feature = "gzip")]
+#[path = "library/pipelines.rs"]
+mod pipelines;
+
+#[cfg(any(
+    feature = "brotli",
+    feature = "bzip2",
+    feature = "gzip",
+    feature = "lz4",
+    feature = "lzma",
+    feature = "snappy",
+    feature = "xz",
+    feature = "zstd",
+))]
+#[path = "library/streams.rs"]
+mod streams;
 
 mod registration {
     use cmprss::{
