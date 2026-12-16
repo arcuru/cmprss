@@ -1,15 +1,20 @@
-#![cfg(all(feature = "full", feature = "cli"))]
+#![cfg(all(feature = "cli", any(feature = "gzip", feature = "tar")))]
 
 use assert_cmd::prelude::*;
 use assert_fs::prelude::*;
 use predicates::prelude::*;
-use std::{
-    fs::File,
-    process::{Command, Stdio},
-};
+use std::process::Command;
+#[cfg(feature = "gzip")]
+use std::{fs::File, process::Stdio};
 
 mod common;
 use common::*;
+
+#[cfg(feature = "tar")]
+const TAR_FILES: &[(&str, &[u8])] = &[
+    ("test.txt", b"garbage data for testing"),
+    ("test2.txt", b"more garbage data for testing"),
+];
 
 mod magic {
     use super::*;
@@ -26,6 +31,7 @@ mod magic {
         /// cmprss gz --extract test.txt.gz out.txt
         /// ```
         #[test]
+        #[cfg(feature = "gzip")]
         fn stdin() -> Result<(), Box<dyn std::error::Error>> {
             let file = create_test_file("test.txt", "garbage data for testing")?;
             let working_dir = create_working_dir()?;
@@ -66,6 +72,7 @@ mod magic {
         /// cmprss test.txt.gz out.txt
         /// ```
         #[test]
+        #[cfg(feature = "gzip")]
         fn files() -> Result<(), Box<dyn std::error::Error>> {
             let file = create_test_file("test.txt", "garbage data for testing")?;
             let working_dir = create_working_dir()?;
@@ -106,6 +113,7 @@ mod magic {
         /// cmprss test.txt.gz > out.txt
         /// ```
         #[test]
+        #[cfg(feature = "gzip")]
         fn stdout_decompression() -> Result<(), Box<dyn std::error::Error>> {
             let file = create_test_file("test.txt", "garbage data for testing")?;
             let working_dir = create_working_dir()?;
@@ -148,6 +156,7 @@ mod magic {
         /// cmprss test.txt.gz out.txt
         /// ```
         #[test]
+        #[cfg(feature = "gzip")]
         fn stdin_compression() -> Result<(), Box<dyn std::error::Error>> {
             let file = create_test_file("test.txt", "garbage data for testing")?;
             let working_dir = create_working_dir()?;
@@ -190,6 +199,7 @@ mod magic {
         /// cmprss test.txt.gz
         /// ```
         #[test]
+        #[cfg(feature = "gzip")]
         fn default_filenames() -> Result<(), Box<dyn std::error::Error>> {
             let file = create_test_file("test.txt", "garbage data for testing")?;
             let working_dir = create_working_dir()?;
@@ -229,6 +239,7 @@ mod magic {
         /// cmprss archive.tar
         /// ```
         #[test]
+        #[cfg(feature = "tar")]
         fn multiple_files_tar() -> Result<(), Box<dyn std::error::Error>> {
             let file = create_test_file("test.txt", "garbage data for testing")?;
             let file2 = create_test_file("test2.txt", "more garbage data for testing")?;
@@ -255,9 +266,10 @@ mod magic {
                 .arg("archive.tar");
             extract.assert().success();
 
-            // Assert the files are identical
-            assert_files_equal(file.path(), &working_dir.child("test.txt"));
-            assert_files_equal(file2.path(), &working_dir.child("test2.txt"));
+            let tar_bytes = std::fs::read(archive.path())?;
+            let mut expected = TAR_FILES.to_vec();
+            expected.push(("archive.tar", &tar_bytes));
+            assert_manifest(working_dir.path(), &[], &expected)?;
 
             Ok(())
         }
@@ -274,6 +286,7 @@ mod magic {
         /// cmprss archive.tar
         /// ```
         #[test]
+        #[cfg(all(feature = "tar", feature = "gzip"))]
         fn tar_gz() -> Result<(), Box<dyn std::error::Error>> {
             let file = create_test_file("test.txt", "garbage data for testing")?;
             let file2 = create_test_file("test2.txt", "more garbage data for testing")?;
@@ -323,14 +336,16 @@ mod magic {
                 .arg("archive.tar");
             extract2.assert().success();
 
-            // Assert the files are identical
-            assert_files_equal(file.path(), &extract_dir.child("test.txt"));
-            assert_files_equal(file2.path(), &extract_dir.child("test2.txt"));
+            let tar_bytes = std::fs::read(archive.path())?;
+            let mut expected = TAR_FILES.to_vec();
+            expected.push(("archive.tar", &tar_bytes));
+            assert_manifest(extract_dir.path(), &[], &expected)?;
 
             Ok(())
         }
 
-        /// Magic roundtrip with tar.gz using pipes
+        /// Magic roundtrip with tar.gz through redirected files, one stage at a time.
+        /// The `gzip::roundtrip::concurrent_pipe` case covers a live pipe.
         /// Infer things as much as possible
         /// Compressing: input = test.txt + test2.txt, output = test.tar.gz
         /// Extracting:  input = test.tar.gz, output = test.txt + test2.txt
@@ -339,6 +354,7 @@ mod magic {
         /// cmprss tar test.txt test2.txt | cmprss gzip | cmprss gzip --extract | cmprss tar --extract
         /// ```
         #[test]
+        #[cfg(all(feature = "tar", feature = "gzip"))]
         fn tar_gz_pipes() -> Result<(), Box<dyn std::error::Error>> {
             let file = create_test_file("test.txt", "garbage data for testing")?;
             let file2 = create_test_file("test2.txt", "more garbage data for testing")?;
@@ -389,9 +405,7 @@ mod magic {
                 .stdin(Stdio::from(File::open(tee3.path())?));
             extract2.assert().success();
 
-            // Assert the files are identical
-            assert_files_equal(file.path(), &extract_dir.child("test.txt"));
-            assert_files_equal(file2.path(), &extract_dir.child("test2.txt"));
+            assert_manifest(extract_dir.path(), &[], TAR_FILES)?;
 
             Ok(())
         }

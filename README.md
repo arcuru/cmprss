@@ -211,3 +211,12 @@ cargo nextest run --no-default-features --features cli,gzip --test gzip
 Use `-E 'test(extract_to_stdout)'` with `xz` or `bzip2` to select captured-stdout extraction only.
 Those codecs' `roundtrip::stdout` cases redirect compression to a file and extract to a positional output path.
 The `brotli`, `lz4`, `lzma`, `snappy` and `zstd` cases with that name redirect stdout in both directions.
+Use `-E 'test(gzip::roundtrip::concurrent_pipe)'` with `--test gzip` for the live pipe between two CLI processes.
+The `magic::roundtrip::tar_gz_pipes` case checks the separate staged file-redirection route, not a live pipe.
+
+Run the tar/gzip archive and routing cases without `full` (includes `tgz`, append, list and compound pipelines):
+
+```bash
+cargo nextest run --no-default-features --features cli,tar,gzip \
+  --test append --test force --test gzip --test list --test magic --test pipeline --test shortcuts --test tar
+```

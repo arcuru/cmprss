@@ -25,7 +25,7 @@ mod tar {
                 .assert()
                 .success();
             ::tar::Archive::new(output.get_output().stdout.as_slice()).unpack(dir.path())?;
-            assert_files_equal(file.path(), &dir.child("test.txt"));
+            assert_manifest(dir.path(), &[], &[("test.txt", b"streamed content")])?;
             Ok(())
         }
 
@@ -47,16 +47,20 @@ mod tar {
             compress.assert().success();
             archive.assert(predicate::path::is_file());
 
+            let extracted = create_working_dir()?;
             let mut extract = Command::cargo_bin("cmprss")?;
             extract
                 .arg("tar")
                 .arg("--extract")
                 .arg(archive.path())
-                .arg(working_dir.path());
+                .arg(extracted.path());
             extract.assert().success();
 
-            // Assert the files are identical
-            assert_files_equal(file.path(), &working_dir.child("test.txt"));
+            assert_manifest(
+                extracted.path(),
+                &[],
+                &[("test.txt", b"garbage data for testing")],
+            )?;
 
             Ok(())
         }
@@ -89,7 +93,7 @@ mod tar {
                     .arg(input)
                     .assert()
                     .success();
-                assert_files_equal(file.path(), &output.child("x"));
+                assert_manifest(output.path(), &[], &[("x", b"hello")])?;
             }
 
             let output = working_dir.child("unknown");
@@ -101,6 +105,7 @@ mod tar {
                 .assert()
                 .failure()
                 .stderr(predicate::str::contains("Could not determine compressor"));
+            assert_manifest(output.path(), &[], &[])?;
             Ok(())
         }
 
@@ -127,17 +132,23 @@ mod tar {
             compress.assert().success();
             archive.assert(predicate::path::is_file());
 
+            let extracted = create_working_dir()?;
             let mut extract = Command::cargo_bin("cmprss")?;
             extract
                 .arg("tar")
                 .arg("--extract")
                 .arg(archive.path())
-                .arg(working_dir.path());
+                .arg(extracted.path());
             extract.assert().success();
 
-            // Assert the files are identical
-            assert_files_equal(file.path(), &working_dir.child("test.txt"));
-            assert_files_equal(file2.path(), &working_dir.child("test2.txt"));
+            assert_manifest(
+                extracted.path(),
+                &[],
+                &[
+                    ("test.txt", b"garbage data for testing"),
+                    ("test2.txt", b"more garbage data for testing"),
+                ],
+            )?;
 
             Ok(())
         }
@@ -153,7 +164,7 @@ mod tar {
         #[test]
         fn implicit() -> Result<(), Box<dyn std::error::Error>> {
             let file = create_test_file("test.txt", "garbage data for testing")?;
-            let working_dir = create_persistent_working_dir()?;
+            let working_dir = create_working_dir()?;
             let archive = working_dir.child("test.txt.tar");
             archive.assert(predicate::path::missing());
 
@@ -166,17 +177,21 @@ mod tar {
             compress.assert().success();
             archive.assert(predicate::path::is_file());
 
+            let extracted = create_working_dir()?;
             let mut extract = Command::cargo_bin("cmprss")?;
             extract
-                .current_dir(&working_dir)
+                .current_dir(&extracted)
                 .arg("tar")
                 .arg("--ignore-pipes")
                 .arg("--extract")
                 .arg(archive.path());
             extract.assert().success();
 
-            // Assert the files are identical
-            assert_files_equal(file.path(), &working_dir.child("test.txt"));
+            assert_manifest(
+                extracted.path(),
+                &[],
+                &[("test.txt", b"garbage data for testing")],
+            )?;
 
             Ok(())
         }
@@ -194,7 +209,7 @@ mod tar {
         fn implicit_two() -> Result<(), Box<dyn std::error::Error>> {
             let file = create_test_file("test.txt", "garbage data for testing")?;
             let file2 = create_test_file("test2.txt", "more garbage data for testing")?;
-            let working_dir = create_persistent_working_dir()?;
+            let working_dir = create_working_dir()?;
             let archive = working_dir.child("test.txt.tar");
             archive.assert(predicate::path::missing());
 
@@ -208,16 +223,22 @@ mod tar {
             compress.assert().success();
             archive.assert(predicate::path::is_file());
 
+            let extracted = create_working_dir()?;
             let mut extract = Command::cargo_bin("cmprss")?;
             extract
-                .current_dir(&working_dir)
+                .current_dir(&extracted)
                 .arg("--ignore-pipes")
                 .arg(archive.path());
             extract.assert().success();
 
-            // Assert the files are identical
-            assert_files_equal(file.path(), &working_dir.child("test.txt"));
-            assert_files_equal(file2.path(), &working_dir.child("test2.txt"));
+            assert_manifest(
+                extracted.path(),
+                &[],
+                &[
+                    ("test.txt", b"garbage data for testing"),
+                    ("test2.txt", b"more garbage data for testing"),
+                ],
+            )?;
 
             Ok(())
         }

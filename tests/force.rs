@@ -1,4 +1,4 @@
-#![cfg(all(feature = "full", feature = "cli"))]
+#![cfg(all(feature = "gzip", feature = "cli"))]
 
 use assert_cmd::prelude::*;
 use assert_fs::prelude::*;
@@ -69,6 +69,8 @@ mod force {
             .args(["gzip", "--ignore-pipes", "input.txt"])
             .assert()
             .success();
+        let archive = working_dir.child("input.txt.gz");
+        let before = std::fs::read(archive.path())?;
         input.write_str("sentinel input")?;
 
         let mut extract = Command::cargo_bin("cmprss")?;
@@ -80,6 +82,11 @@ mod force {
             .failure()
             .stderr(predicate::str::contains("already exists"));
         input.assert("sentinel input");
+        assert_eq!(
+            std::fs::read(archive.path())?,
+            before,
+            "rejected extraction changed archive"
+        );
 
         std::fs::remove_file(&input)?;
         extract.assert().success();
@@ -92,6 +99,7 @@ mod force {
     }
 
     #[test]
+    #[cfg(feature = "xz")]
     fn refuses_overwrite_of_inferred_compound_output() -> Result<(), Box<dyn std::error::Error>> {
         let working_dir = create_working_dir()?;
         let output = working_dir.child("payload.txt");

@@ -36,13 +36,10 @@ mod zip {
             .args(["--list", "out.zip"])
             .assert()
             .success();
-        let stdout = std::str::from_utf8(&list.get_output().stdout)?;
-        let mut names: Vec<_> = stdout.lines().collect();
-        names.sort_unstable();
-        assert_eq!(
-            names,
-            ["empty-append/", "empty-create/", "file.txt", "tree/nested/"]
-        );
+        assert_listing(
+            &list.get_output().stdout,
+            &["empty-append/", "empty-create/", "file.txt", "tree/nested/"],
+        )?;
 
         Command::cargo_bin("cmprss")?
             .current_dir(&working_dir)
@@ -50,14 +47,11 @@ mod zip {
             .assert()
             .success();
         let extracted = working_dir.child("extracted");
-        for name in ["empty-append", "empty-create", "tree/nested"] {
-            assert!(
-                std::fs::read_dir(extracted.child(name).path())?
-                    .next()
-                    .is_none()
-            );
-        }
-        assert_files_equal(file.path(), &extracted.child("file.txt"));
+        assert_manifest(
+            extracted.path(),
+            &["empty-append", "empty-create", "tree", "tree/nested"],
+            &[("file.txt", b"file contents\0\xff")],
+        )?;
         Ok(())
     }
 

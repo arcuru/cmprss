@@ -143,9 +143,8 @@ mod sevenz {
 
             let mut list = Command::cargo_bin("cmprss")?;
             list.arg("7z").arg("--list").arg(archive.path());
-            list.assert()
-                .success()
-                .stdout(predicate::str::contains("listed.txt"));
+            let output = list.assert().success();
+            assert_listing(&output.get_output().stdout, &["listed.txt"])?;
 
             Ok(())
         }
