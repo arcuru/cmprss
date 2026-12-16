@@ -196,6 +196,8 @@ A script to help create conforming commits is provided in `bin/commit.sh`, or vi
 
 PRs that improve the test coverage are encouraged.
 
+`nix build .#test` runs the default nextest suite. `nix flake check` reuses that build and checks six other feature combinations, including explicit `cli,full`. Run `cargo test --doc` separately to check the library examples.
+
 Run the public library smoke tests without the CLI using `cargo nextest run --no-default-features --features full --test library`. Replace `full` with `gzip,tar` to test the feature set used in the library example above.
 
 Test coverage can be measured using `cargo llvm-cov report` and `cargo tarpaulin`.

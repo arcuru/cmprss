@@ -257,8 +257,8 @@
             # Check formatting
             fmt = craneLib.cargoFmt commonArgs;
 
-            # Run tests with cargo-nextest
-            test = craneLib.cargoNextest commonArgs;
+            # Share the default nextest build with `nix flake check`.
+            test = matrixChecks.test-default;
 
             # Audit dependencies, check licenses, and detect duplicate crates
             deny = craneLib.cargoDeny (commonArgs
