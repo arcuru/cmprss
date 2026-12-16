@@ -1,17 +1,29 @@
-#![cfg(all(feature = "full", feature = "cli"))]
-
-extern crate assert_cmd;
-extern crate assert_fs;
-extern crate predicates;
+#![cfg(all(
+    feature = "cli",
+    feature = "tar",
+    any(
+        feature = "gzip",
+        feature = "xz",
+        feature = "bzip2",
+        feature = "zstd",
+        feature = "lzma",
+        feature = "brotli",
+        feature = "lz4",
+        feature = "snappy"
+    )
+))]
 
 use assert_cmd::prelude::*;
 use assert_fs::TempDir;
 use assert_fs::prelude::*;
-use predicates::prelude::*;
 use std::process::Command;
+
+mod common;
+use common::assert_manifest;
 
 // Test manual step-by-step tar.gz roundtrip
 #[test]
+#[cfg(feature = "gzip")]
 fn test_tar_gz_manual_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
     let temp_dir = TempDir::new()?;
     let file = temp_dir.child("test.txt");
@@ -57,24 +69,24 @@ fn test_tar_gz_manual_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
         .success();
 
     // Verify the extracted content
-    let extracted_file = extract_dir.child("test.txt");
-    extracted_file.assert(predicate::path::exists());
-    extracted_file.assert(predicate::str::contains("test content"));
+    assert_manifest(extract_dir.path(), &[], &[("test.txt", b"test content")])?;
 
     Ok(())
 }
 
 // Test pipeline compression using tar.gz format
 #[test]
+#[cfg(feature = "gzip")]
 fn test_tar_gz_compress() -> Result<(), Box<dyn std::error::Error>> {
     let temp_dir = TempDir::new()?;
 
     // Create a file structure for testing
     let source_dir = temp_dir.child("source");
-    source_dir.create_dir_all()?;
-
-    let test_file = source_dir.child("test_file.txt");
-    test_file.write_str("test content for tar.gz compression")?;
+    source_dir.child("nested/empty").create_dir_all()?;
+    source_dir
+        .child("nested/data.bin")
+        .write_binary(b"\0\xffdata")?;
+    source_dir.child("other.bin").write_binary(b"other\x80\n")?;
 
     // Create a tar.gz archive directly in one step
     let archive = temp_dir.child("direct.tar.gz");
@@ -93,15 +105,21 @@ fn test_tar_gz_compress() -> Result<(), Box<dyn std::error::Error>> {
         .arg(extracted.path())
         .assert()
         .success();
-    extracted
-        .child("source/test_file.txt")
-        .assert("test content for tar.gz compression");
+    assert_manifest(
+        extracted.path(),
+        &["source", "source/nested", "source/nested/empty"],
+        &[
+            ("source/nested/data.bin", b"\0\xffdata"),
+            ("source/other.bin", b"other\x80\n"),
+        ],
+    )?;
 
     Ok(())
 }
 
 // Test pipeline extraction using tar.gz format
 #[test]
+#[cfg(feature = "gzip")]
 fn test_tar_gz_extract() -> Result<(), Box<dyn std::error::Error>> {
     let temp_dir = TempDir::new()?;
 
@@ -143,11 +161,14 @@ fn test_tar_gz_extract() -> Result<(), Box<dyn std::error::Error>> {
         .success();
 
     // Verify the file was extracted correctly (tar preserves the directory structure)
-    let extracted_file = extract_dir.child("source").child("test_file.txt");
-    extracted_file.assert(predicate::path::exists());
-    extracted_file.assert(predicate::str::contains(
-        "test content for tar.gz extraction",
-    ));
+    assert_manifest(
+        extract_dir.path(),
+        &["source"],
+        &[(
+            "source/test_file.txt",
+            b"test content for tar.gz extraction",
+        )],
+    )?;
 
     Ok(())
 }
@@ -155,6 +176,15 @@ fn test_tar_gz_extract() -> Result<(), Box<dyn std::error::Error>> {
 /// Full roundtrip for a `tar.<codec>` compound extension using cmprss alone.
 /// Verifies that the extension resolver, compress pipeline, and extract
 /// pipeline agree for the given compound format.
+#[cfg(any(
+    feature = "xz",
+    feature = "bzip2",
+    feature = "zstd",
+    feature = "lzma",
+    feature = "brotli",
+    feature = "lz4",
+    feature = "snappy"
+))]
 fn tar_pipeline_roundtrip(ext: &str) -> Result<(), Box<dyn std::error::Error>> {
     let temp_dir = TempDir::new()?;
 
@@ -181,50 +211,60 @@ fn tar_pipeline_roundtrip(ext: &str) -> Result<(), Box<dyn std::error::Error>> {
         .assert()
         .success();
 
-    let extracted_file = extract_dir.child("source").child("data.txt");
-    extracted_file.assert(predicate::path::exists());
-    extracted_file.assert(predicate::str::contains(content));
+    assert_manifest(
+        extract_dir.path(),
+        &["source"],
+        &[("source/data.txt", content.as_bytes())],
+    )?;
 
     Ok(())
 }
 
 #[test]
+#[cfg(feature = "xz")]
 fn test_tar_xz_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
     tar_pipeline_roundtrip("tar.xz")
 }
 
 #[test]
+#[cfg(feature = "bzip2")]
 fn test_tar_bz2_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
     tar_pipeline_roundtrip("tar.bz2")
 }
 
 #[test]
+#[cfg(feature = "zstd")]
 fn test_tar_zst_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
     tar_pipeline_roundtrip("tar.zst")
 }
 
 #[test]
+#[cfg(feature = "lzma")]
 fn test_tar_lzma_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
     tar_pipeline_roundtrip("tar.lzma")
 }
 
 #[test]
+#[cfg(feature = "brotli")]
 fn test_tar_br_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
     tar_pipeline_roundtrip("tar.br")
 }
 
 #[test]
+#[cfg(feature = "lz4")]
 fn test_tar_lz4_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
     tar_pipeline_roundtrip("tar.lz4")
 }
 
 #[test]
+#[cfg(feature = "snappy")]
 fn test_tar_sz_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
     tar_pipeline_roundtrip("tar.sz")
 }
 
 // Test pipeline extraction using tar.gz with explicit compress then auto-detect extract
 #[test]
+#[cfg(feature = "gzip")]
 fn test_tar_gz_explicit_then_extract() -> Result<(), Box<dyn std::error::Error>> {
     let temp_dir = TempDir::new()?;
 
@@ -263,9 +303,11 @@ fn test_tar_gz_explicit_then_extract() -> Result<(), Box<dyn std::error::Error>>
         .success();
 
     // Verify the file was extracted correctly
-    let extracted_file = extract_dir.child("test.txt");
-    extracted_file.assert(predicate::path::exists());
-    extracted_file.assert(predicate::str::contains("test content for tar.gz"));
+    assert_manifest(
+        extract_dir.path(),
+        &[],
+        &[("test.txt", b"test content for tar.gz")],
+    )?;
 
     Ok(())
 }

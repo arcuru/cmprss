@@ -35,6 +35,115 @@ mod gzip {
     mod roundtrip {
         use super::*;
 
+        #[test]
+        fn concurrent_pipe() -> anyhow::Result<()> {
+            use anyhow::{Context, bail, ensure};
+            use rand::{Rng, SeedableRng, rngs::StdRng};
+            use std::{
+                io::{Read, Write},
+                process::Child,
+                thread,
+                time::{Duration, Instant},
+            };
+
+            // Incompressible data also fills the inter-process pipe, not just stdin/stdout.
+            let mut input = vec![0; 4 * 1024 * 1024];
+            StdRng::seed_from_u64(42).fill_bytes(&mut input);
+            let cwd = TempDir::new()?;
+            let mut compress = command("gzip", &cwd)?;
+            let mut extract = command("gzip", &cwd)?;
+            let deadline = Instant::now() + Duration::from_secs(15);
+
+            fn kill_and_reap(children: &mut [&mut Child]) {
+                for child in &mut *children {
+                    let _ = child.kill();
+                }
+                for child in children {
+                    let _ = child.wait();
+                }
+            }
+
+            let mut producer = compress
+                .arg("--compress")
+                .stdin(Stdio::piped())
+                .stderr(Stdio::inherit())
+                .spawn()
+                .context("spawn gzip producer")?;
+            let producer_output = producer.stdout.take().unwrap();
+            let consumer = extract
+                .arg("--extract")
+                .stdin(Stdio::from(producer_output))
+                .stderr(Stdio::inherit())
+                .spawn();
+            drop(extract); // Close the parent's copy of the inter-process pipe.
+            let mut consumer = match consumer {
+                Ok(child) => child,
+                Err(error) => {
+                    kill_and_reap(&mut [&mut producer]);
+                    return Err(error).context("spawn gzip consumer");
+                }
+            };
+
+            let mut stdin = producer.stdin.take().unwrap();
+            let stdout = consumer.stdout.take().unwrap();
+            thread::scope(|scope| {
+                let run = || -> anyhow::Result<()> {
+                    let payload = input.as_slice();
+                    let feed = thread::Builder::new()
+                        .spawn_scoped(scope, move || stdin.write_all(payload))?;
+                    let drain = thread::Builder::new().spawn_scoped(scope, move || {
+                        let mut output = Vec::new();
+                        stdout
+                            .take(payload.len() as u64 + 1)
+                            .read_to_end(&mut output)?;
+                        Ok::<_, std::io::Error>(output)
+                    })?;
+
+                    loop {
+                        let produced = producer.try_wait().context("wait for gzip producer")?;
+                        let consumed = consumer.try_wait().context("wait for gzip consumer")?;
+                        for (stage, status) in [("producer", produced), ("consumer", consumed)] {
+                            if let Some(status) = status {
+                                ensure!(status.success(), "gzip {stage} failed: {status}");
+                            }
+                        }
+                        if produced.is_some() && consumed.is_some() {
+                            break;
+                        }
+                        if Instant::now() >= deadline {
+                            bail!(
+                                "gzip pipe exceeded deadline (producer: {produced:?}, consumer: {consumed:?})"
+                            );
+                        }
+                        thread::sleep(Duration::from_millis(5));
+                    }
+
+                    feed.join()
+                        .expect("gzip input thread panicked")
+                        .context("write gzip stdin")?;
+                    let output = drain
+                        .join()
+                        .expect("gzip output thread panicked")
+                        .context("read gzip stdout")?;
+                    assert_eq!(
+                        output.len(),
+                        payload.len(),
+                        "wrong gzip pipeline output size"
+                    );
+                    if let Some(offset) = output.iter().zip(payload).position(|(a, b)| a != b) {
+                        bail!("wrong gzip pipeline output byte at offset {offset}");
+                    }
+                    Ok(())
+                };
+                let result = run();
+                if result.is_err() {
+                    // Closing both child ends unblocks I/O before scope joins either thread.
+                    kill_and_reap(&mut [&mut producer, &mut consumer]);
+                }
+                result
+            })
+        }
+
         /// Gzip roundtrip using stdin
         /// Compressing: input = stdin, output = test.txt.gz
         /// Extracting:  input = test.txt.gz, output = test.txt

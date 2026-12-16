@@ -1,4 +1,8 @@
-#![cfg(all(feature = "full", feature = "cli"))]
+#![cfg(all(
+    feature = "cli",
+    feature = "tar",
+    any(feature = "gzip", feature = "bzip2", feature = "xz", feature = "zstd")
+))]
 
 use assert_cmd::prelude::*;
 use assert_fs::prelude::*;
@@ -36,8 +40,7 @@ fn shortcut_roundtrip(ext: &str) -> Result<(), Box<dyn std::error::Error>> {
         .arg(archive.path());
     extract.assert().success();
 
-    assert_files_equal(file.path(), &extract_dir.child("test.txt"));
-    assert_files_equal(file2.path(), &extract_dir.child("test2.txt"));
+    assert_shortcut_contents(&extract_dir)?;
 
     Ok(())
 }
@@ -46,26 +49,31 @@ mod shortcuts {
     use super::*;
 
     #[test]
+    #[cfg(feature = "gzip")]
     fn tgz() -> Result<(), Box<dyn std::error::Error>> {
         shortcut_roundtrip("tgz")
     }
 
     #[test]
+    #[cfg(feature = "bzip2")]
     fn tbz() -> Result<(), Box<dyn std::error::Error>> {
         shortcut_roundtrip("tbz")
     }
 
     #[test]
+    #[cfg(feature = "bzip2")]
     fn tbz2() -> Result<(), Box<dyn std::error::Error>> {
         shortcut_roundtrip("tbz2")
     }
 
     #[test]
+    #[cfg(feature = "xz")]
     fn txz() -> Result<(), Box<dyn std::error::Error>> {
         shortcut_roundtrip("txz")
     }
 
     #[test]
+    #[cfg(feature = "zstd")]
     fn tzst() -> Result<(), Box<dyn std::error::Error>> {
         shortcut_roundtrip("tzst")
     }
@@ -106,10 +114,20 @@ fn format_prefix_roundtrip(
         .arg(archive.path());
     extract.assert().success();
 
-    assert_files_equal(file.path(), &extract_dir.child("test.txt"));
-    assert_files_equal(file2.path(), &extract_dir.child("test2.txt"));
+    assert_shortcut_contents(&extract_dir)?;
 
     Ok(())
+}
+
+fn assert_shortcut_contents(extracted: &assert_fs::TempDir) -> std::io::Result<()> {
+    assert_manifest(
+        extracted.path(),
+        &[],
+        &[
+            ("test.txt", b"garbage data for testing"),
+            ("test2.txt", b"more garbage data for testing"),
+        ],
+    )
 }
 
 mod format_prefix {
@@ -119,6 +137,7 @@ mod format_prefix {
     /// inferred output filename should keep that spelling instead of the
     /// expanded `.tar.gz` form.
     #[test]
+    #[cfg(feature = "gzip")]
     fn shortcut_preserves_extension_in_default_name() -> Result<(), Box<dyn std::error::Error>> {
         let working_dir = create_working_dir()?;
         let src = working_dir.child("payload");
@@ -143,41 +162,49 @@ mod format_prefix {
     }
 
     #[test]
+    #[cfg(feature = "gzip")]
     fn tar_gz() -> Result<(), Box<dyn std::error::Error>> {
         format_prefix_roundtrip("tar.gz", "tar.gz")
     }
 
     #[test]
+    #[cfg(feature = "gzip")]
     fn tgz() -> Result<(), Box<dyn std::error::Error>> {
         format_prefix_roundtrip("tgz", "tgz")
     }
 
     #[test]
+    #[cfg(feature = "xz")]
     fn tar_xz() -> Result<(), Box<dyn std::error::Error>> {
         format_prefix_roundtrip("tar.xz", "tar.xz")
     }
 
     #[test]
+    #[cfg(feature = "xz")]
     fn txz() -> Result<(), Box<dyn std::error::Error>> {
         format_prefix_roundtrip("txz", "txz")
     }
 
     #[test]
+    #[cfg(feature = "bzip2")]
     fn tar_bz2() -> Result<(), Box<dyn std::error::Error>> {
         format_prefix_roundtrip("tar.bz2", "tar.bz2")
     }
 
     #[test]
+    #[cfg(feature = "bzip2")]
     fn tbz2() -> Result<(), Box<dyn std::error::Error>> {
         format_prefix_roundtrip("tbz2", "tbz2")
     }
 
     #[test]
+    #[cfg(feature = "zstd")]
     fn tar_zst() -> Result<(), Box<dyn std::error::Error>> {
         format_prefix_roundtrip("tar.zst", "tar.zst")
     }
 
     #[test]
+    #[cfg(feature = "zstd")]
     fn tzst() -> Result<(), Box<dyn std::error::Error>> {
         format_prefix_roundtrip("tzst", "tzst")
     }
