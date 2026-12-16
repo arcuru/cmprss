@@ -338,6 +338,7 @@
 
             # For running tests
             diffutils
+            jq
 
             # Official tools
             brotli
