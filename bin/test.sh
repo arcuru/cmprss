@@ -1,425 +1,249 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
 
-# Test functionality of cmprss by comparing it with the official tools
+# In the Nix dev shell: just test full (all groups), or bin/test.sh gzip tar_gz
+# (selected groups). The script uses its own checkout, even without direnv.
+# Cargo resolves CARGO_TARGET_DIR as usual from that checkout. Test data lives
+# under TMPDIR (or /tmp); set KEEP_TMP=1 to retain it for inspection.
+groups=(gzip xz bzip2 zstd lz4 lzma brotli snappy tar zip 7z
+  tar_gz tar_xz tar_bz2 tar_zst tar_lzma tar_br tar_lz4 tar_sz)
 
-# Fall back to the checkout containing this script when direnv is not active.
-if [[ ! -v PRJ_ROOT ]]; then
-  PRJ_ROOT=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+if [[ $# -eq 0 ]]; then
+  set -- "${groups[@]}"
 fi
-CACHE_DIR="${PRJ_ROOT}/.cache"
-
-# Create a tmp directory and cd into it
-tmpdir() {
-  mkdir -p "$CACHE_DIR"
-  local dir
-  dir=$(mktemp --directory --tmpdir="$CACHE_DIR")
-  cd "$dir"
-}
-
-# Compare the two files/directories and exit with an error if they are different
-compare() {
-  local file1="$1"
-  local file2="$2"
-  if ! diff -qr "$file1" "$file2" >/dev/null; then
-    echo "Diff Detected: $file1 $file2"
-    exit 1
-  fi
-}
-
-# Compare the two archive sizes to check if they are similar
-# TODO: This doesn't work anywhere in the file because we're compressing random data
-# So the algos will always fail to compress things very well
-compare_size() {
-  local file1="$1"
-  local file2="$2"
-  # Use $3 as the max difference or 100 bytes
-  local max_diff=${3:-100}
-  local size1
-  local size2
-  size1=$(stat -c %s "$file1")
-  size2=$(stat -c %s "$file2")
-  if [ $((size1 - size2)) -gt "$max_diff" ]; then
-    echo "Size difference too large: $file1:$size1 $file2:$size2"
-    exit 1
-  fi
-}
-
-# Create a random file with the given size
-random_file() {
-  local size="$1"
-  local file="$2"
-  dd if=/dev/urandom of="$file" bs=1 count="$size" 2>/dev/null
-}
-
-# Create a random directory with the given size
-random_dir() {
-  local size="$1"
-  local dir="$2"
-  mkdir -p "$dir"
-  for i in $(seq 1 "$size"); do
-    random_file 128 "$dir/$i"
+for group in "$@"; do
+  # Validate every argument before building or running any cases.
+  valid=false
+  for known in "${groups[@]}"; do
+    if [[ $group == "$known" ]]; then
+      valid=true
+      break
+    fi
   done
-}
+  if ! "$valid"; then
+    printf 'Unknown group: %s\nUsage: %s [%s]\n' "$group" "$0" "${groups[*]}" >&2
+    exit 2
+  fi
+done
 
-# Run cmprss using cargo to test the current version
+current_case=setup
+trap 'printf "FAIL %s (exit %s): %s\n" "$current_case" "$?" "$BASH_COMMAND" >&2' ERR
+
+run_root=$(mktemp -d -- "${TMPDIR:-/tmp}/cmprss-interop.XXXXXX")
+cleanup() {
+  if [[ ${KEEP_TMP:-0} == 1 ]]; then
+    printf 'Retained test data: %s\n' "$run_root" >&2
+  else
+    rm -rf -- "$run_root"
+  fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+# Resolve a relative TMPDIR before changing directories.
+absolute_root=$(realpath -- "$run_root")
+run_root="$absolute_root"
+
+# Use Cargo's artifact path rather than guessing where it put the binary.
+current_case=build
+CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+cmprss_bin=$(cargo build --release --bin cmprss --message-format=json-render-diagnostics |
+  jq --slurp --exit-status --raw-output '[.[] | select(.reason == "compiler-artifact" and .target.name == "cmprss"
+    and .executable != null) | .executable]
+    | if length == 1 then .[0] else error("expected exactly one cmprss executable") end')
+if [[ $cmprss_bin != /* || ! -f $cmprss_bin || ! -x $cmprss_bin ]]; then
+  printf 'FAIL build: not an absolute executable path: %s\n' "$cmprss_bin" >&2
+  exit 1
+fi
+
+current_case=fixtures
+# One million bytes, with NUL and high bytes in every 1,000-byte block.
+printf -v text '0123456789%.0s' {1..99}
+for ((i = 0; i < 1000; i++)); do
+  printf '%s\000\377\200\001\376\002\375\003\374\004' "$text"
+done >"$run_root/file"
+
+expected="$run_root/expected"
+mkdir -p "$expected/indir/nested/empty"
+for i in {1..10}; do
+  printf 'entry %02d\000\377\200%-117s' "$i" '' >"$expected/indir/$i"
+done
+printf 'nested\000\377\200\n' >"$expected/indir/nested/file"
+
 cmprss() {
-  cargo run --release --quiet -- "$1" --ignore-pipes "${@:2}"
+  "$cmprss_bin" "$1" --ignore-pipes "${@:2}"
 }
 
-# Test gzip using the provided compression level
-test_gzip_level() {
-  tmpdir
-  echo "Testing gzip level $1 in $PWD"
-  echo "Creating random data"
-  random_file 1000000 file
-  echo "Compressing with gzip and cmprss"
-  gzip -"$1" -c file >gzip_file.gz
-  cmprss gzip --level "$1" file cmprss_file.gz --progress=off
-  # Compare the two archives
-  # The archives may have slight variations (versioning or whatever) so we
-  # only compare the sizes to make sure they are similar
-  compare_size gzip_file.gz cmprss_file.gz
-  # Decompress the 4 variations
-  echo "Decompressing"
-  gzip -c -d gzip_file.gz >gzip_gzip
-  gzip -c -d cmprss_file.gz >cmprss_gzip
-  cmprss gzip --extract cmprss_file.gz cmprss_cmprss --progress=off
-  cmprss gzip --extract gzip_file.gz gzip_cmprss --progress=off
-  echo "Comparing the decompressed files"
-  compare file gzip_gzip
-  compare file gzip_cmprss
-  compare file cmprss_cmprss
-  compare file cmprss_gzip
-  echo "No errors detected"
+start_case() {
+  current_case="$1"
+  printf 'START %s\n' "$current_case"
+  case_dir=$(mktemp -d -- "$run_root/$current_case.XXXXXX")
+  cd -- "$case_dir"
+}
+
+pass_case() {
+  printf 'PASS %s\n' "$current_case"
+}
+
+# Each stream checks both self decodes and both cross decodes. The reference
+# decoder's argv is supplied by the codec case so its flags stay visible.
+check_stream() {
+  local codec="$1" ext="$2"
+  shift 2
+  stat -c 'SIZE %n %s bytes' "reference.$ext" "cmprss.$ext"
+  "$@" "reference.$ext" >reference_self
+  "$@" "cmprss.$ext" >reference_cross
+  cmprss "$codec" --extract "cmprss.$ext" cmprss_self --progress=off
+  cmprss "$codec" --extract "reference.$ext" cmprss_cross --progress=off
+  local output
+  for output in reference_self reference_cross cmprss_self cmprss_cross; do
+    diff -q ../file "$output"
+  done
+  pass_case
 }
 
 test_gzip() {
-  test_gzip_level 1
-  test_gzip_level 6 # Default
-  test_gzip_level 9
-}
-
-# Test xz using the provided compression level
-test_xz_level() {
-  tmpdir
-  echo "Testing xz level $1 in $PWD"
-  echo "Creating random data"
-  random_file 1000000 file
-  echo "Compressing with xz and cmprss"
-  xz -"$1" --stdout file >xz_file.xz
-  cmprss xz --level "$1" file cmprss_file.xz --progress=off
-  # Compare the two archives
-  # The archives may have slight variations (versioning or whatever) so we
-  # only compare the sizes to make sure they are similar
-  compare_size xz_file.xz cmprss_file.xz
-  # Decompress the 4 variations
-  echo "Decompressing"
-  xz --stdout --decompress xz_file.xz >xz_xz
-  xz --stdout --decompress cmprss_file.xz >xz_cmprss
-  cmprss xz --extract cmprss_file.xz cmprss_cmprss --progress=off
-  cmprss xz --extract xz_file.xz cmprss_xz --progress=off
-  echo "Comparing the decompressed files"
-  compare file xz_xz
-  compare file xz_cmprss
-  compare file cmprss_cmprss
-  compare file cmprss_xz
-  echo "No errors detected"
+  local level
+  for level in 1 6 9; do
+    start_case "gzip-$level"
+    gzip -"$level" -c ../file >reference.gz
+    cmprss gzip --level "$level" ../file cmprss.gz --progress=off
+    check_stream gzip gz gzip -c -d
+  done
 }
 
 test_xz() {
-  test_xz_level 0 # No compression
-  test_xz_level 1
-  test_xz_level 6 # Default
-  test_xz_level 9
-}
-
-# Test bzip2 using the provided compression level
-test_bzip2_level() {
-  tmpdir
-  echo "Testing bzip2 level $1 in $PWD"
-  echo "Creating random data"
-  random_file 1000000 file
-  echo "Compressing with bzip2 and cmprss"
-  bzip2 -"$1" --stdout file >bzip2_file.bz2
-  cmprss bzip2 --level "$1" file cmprss_file.bz2 --progress=off
-  # Compare the two archives
-  # The archives may have slight variations (versioning or whatever) so we
-  # only compare the sizes to make sure they are similar
-  compare_size bzip2_file.bz2 cmprss_file.bz2
-  # Decompress the 4 variations
-  echo "Decompressing"
-  bzip2 --stdout --decompress bzip2_file.bz2 >bzip2_bzip2
-  bzip2 --stdout --decompress cmprss_file.bz2 >cmprss_bzip2
-  cmprss bzip2 --extract cmprss_file.bz2 cmprss_cmprss --progress=off
-  cmprss bzip2 --extract bzip2_file.bz2 bzip2_cmprss --progress=off
-  echo "Comparing the decompressed files"
-  compare file bzip2_bzip2
-  compare file bzip2_cmprss
-  compare file cmprss_cmprss
-  compare file cmprss_bzip2
-  echo "No errors detected"
+  local level
+  for level in 0 1 6 9; do
+    start_case "xz-$level"
+    xz -"$level" --stdout ../file >reference.xz
+    cmprss xz --level "$level" ../file cmprss.xz --progress=off
+    check_stream xz xz xz --stdout --decompress
+  done
 }
 
 test_bzip2() {
-  test_bzip2_level 1
-  test_bzip2_level 6
-  test_bzip2_level 9 # Default
-}
-
-# Test zstd using the provided compression level
-test_zstd_level() {
-  tmpdir
-  echo "Testing zstd level $1 in $PWD"
-  echo "Creating random data"
-  random_file 1000000 file
-  echo "Compressing with zstd and cmprss"
-  zstd -"$1" -c file >zstd_file.zst
-  cmprss zstd --level "$1" file cmprss_file.zst --progress=off
-  # Compare the two archives
-  # The archives may have slight variations (versioning or whatever) so we
-  # only compare the sizes to make sure they are similar
-  compare_size zstd_file.zst cmprss_file.zst
-  # Decompress the 4 variations
-  echo "Decompressing"
-  zstd -d -c zstd_file.zst >zstd_zstd
-  zstd -d -c cmprss_file.zst >cmprss_zstd
-  cmprss zstd --extract cmprss_file.zst cmprss_cmprss --progress=off
-  cmprss zstd --extract zstd_file.zst zstd_cmprss --progress=off
-  echo "Comparing the decompressed files"
-  compare file zstd_zstd
-  compare file zstd_cmprss
-  compare file cmprss_cmprss
-  compare file cmprss_zstd
-  echo "No errors detected"
+  local level
+  for level in 1 6 9; do
+    start_case "bzip2-$level"
+    bzip2 -"$level" --stdout ../file >reference.bz2
+    cmprss bzip2 --level "$level" ../file cmprss.bz2 --progress=off
+    check_stream bzip2 bz2 bzip2 --stdout --decompress
+  done
 }
 
 test_zstd() {
-  test_zstd_level 1 # Fast compression
-  test_zstd_level 3
-  test_zstd_level 6 # Default
-  test_zstd_level 9 # High compression
+  local level
+  for level in 1 3 6 9; do
+    start_case "zstd-$level"
+    zstd -"$level" -c ../file >reference.zst
+    cmprss zstd --level "$level" ../file cmprss.zst --progress=off
+    check_stream zstd zst zstd -d -c
+  done
 }
 
-# Test lz4 compression
 test_lz4() {
-  tmpdir
-  echo "Testing lz4 in $PWD"
-  echo "Creating random data"
-  random_file 1000000 file
-  echo "Compressing with lz4 and cmprss"
-  lz4 -c file >lz4_file.lz4
-  cmprss lz4 file cmprss_file.lz4 --progress=off
-  # Compare the two archives
-  # The archives may have slight variations (versioning or whatever) so we
-  # only compare the sizes to make sure they are similar
-  compare_size lz4_file.lz4 cmprss_file.lz4
-  # Decompress the 4 variations
-  echo "Decompressing"
-  lz4 -d -c lz4_file.lz4 >lz4_lz4
-  lz4 -d -c cmprss_file.lz4 >cmprss_lz4
-  cmprss lz4 --extract cmprss_file.lz4 cmprss_cmprss --progress=off
-  cmprss lz4 --extract lz4_file.lz4 lz4_cmprss --progress=off
-  echo "Comparing the decompressed files"
-  compare file lz4_lz4
-  compare file lz4_cmprss
-  compare file cmprss_cmprss
-  compare file cmprss_lz4
-  echo "No errors detected"
-}
-
-# Test lzma (legacy LZMA1) at the given level against the lzma CLI from xz-utils
-test_lzma_level() {
-  tmpdir
-  echo "Testing lzma level $1 in $PWD"
-  echo "Creating random data"
-  random_file 1000000 file
-  echo "Compressing with lzma and cmprss"
-  lzma --stdout -"$1" file >lzma_file.lzma
-  cmprss lzma --level "$1" file cmprss_file.lzma --progress=off
-  compare_size lzma_file.lzma cmprss_file.lzma
-  echo "Decompressing"
-  lzma --stdout --decompress lzma_file.lzma >lzma_lzma
-  lzma --stdout --decompress cmprss_file.lzma >cmprss_lzma
-  cmprss lzma --extract cmprss_file.lzma cmprss_cmprss --progress=off
-  cmprss lzma --extract lzma_file.lzma lzma_cmprss --progress=off
-  echo "Comparing the decompressed files"
-  compare file lzma_lzma
-  compare file cmprss_lzma
-  compare file cmprss_cmprss
-  compare file lzma_cmprss
-  echo "No errors detected"
+  start_case lz4
+  lz4 -c ../file >reference.lz4
+  cmprss lz4 ../file cmprss.lz4 --progress=off
+  check_stream lz4 lz4 lz4 -d -c
 }
 
 test_lzma() {
-  test_lzma_level 1
-  test_lzma_level 6 # Default
-  test_lzma_level 9
-}
-
-# Test brotli at the given quality against the brotli CLI
-test_brotli_level() {
-  tmpdir
-  echo "Testing brotli quality $1 in $PWD"
-  echo "Creating random data"
-  random_file 1000000 file
-  echo "Compressing with brotli and cmprss"
-  brotli --quality="$1" --stdout file >brotli_file.br
-  cmprss brotli --level "$1" file cmprss_file.br --progress=off
-  compare_size brotli_file.br cmprss_file.br
-  echo "Decompressing"
-  brotli --decompress --stdout brotli_file.br >brotli_brotli
-  brotli --decompress --stdout cmprss_file.br >cmprss_brotli
-  cmprss brotli --extract cmprss_file.br cmprss_cmprss --progress=off
-  cmprss brotli --extract brotli_file.br brotli_cmprss --progress=off
-  echo "Comparing the decompressed files"
-  compare file brotli_brotli
-  compare file cmprss_brotli
-  compare file cmprss_cmprss
-  compare file brotli_cmprss
-  echo "No errors detected"
+  local level
+  for level in 1 6 9; do
+    start_case "lzma-$level"
+    lzma --stdout -"$level" ../file >reference.lzma
+    cmprss lzma --level "$level" ../file cmprss.lzma --progress=off
+    check_stream lzma lzma lzma --stdout --decompress
+  done
 }
 
 test_brotli() {
-  test_brotli_level 1
-  test_brotli_level 6 # Default
-  test_brotli_level 11
+  local level
+  for level in 1 6 11; do
+    start_case "brotli-$level"
+    brotli --quality="$level" --stdout ../file >reference.br
+    cmprss brotli --level "$level" ../file cmprss.br --progress=off
+    check_stream brotli br brotli --decompress --stdout
+  done
 }
 
-# Test framed snappy interop against the snzip CLI. snzip's default format is
-# `framing2`, which is the same official framing format the `snap` crate uses
-# (and that cmprss writes with the `.sz` extension). Snappy has no compression
-# level, so no --level is passed.
+# snzip defaults to the same framing format that cmprss uses for .sz.
 test_snappy() {
-  tmpdir
-  echo "Testing snappy in $PWD"
-  echo "Creating random data"
-  random_file 1000000 file
-  echo "Compressing with snzip and cmprss"
-  snzip -c file >snzip_file.sz
-  cmprss snappy file cmprss_file.sz --progress=off
-  compare_size snzip_file.sz cmprss_file.sz
-  echo "Decompressing"
-  snzip -d -c snzip_file.sz >snzip_snzip
-  snzip -d -c cmprss_file.sz >cmprss_snzip
-  cmprss snappy --extract cmprss_file.sz cmprss_cmprss --progress=off
-  cmprss snappy --extract snzip_file.sz snzip_cmprss --progress=off
-  echo "Comparing the decompressed files"
-  compare file snzip_snzip
-  compare file cmprss_snzip
-  compare file cmprss_cmprss
-  compare file snzip_cmprss
-  echo "No errors detected"
+  start_case snappy
+  snzip -c ../file >reference.sz
+  cmprss snappy ../file cmprss.sz --progress=off
+  check_stream snappy sz snzip -d -c
 }
 
-# Test tar archive interop with the tar CLI. Tar has no progress bar, so no
-# --progress flag is passed.
-test_tar() {
-  tmpdir
-  echo "Testing tar in $PWD"
-  echo "Creating random data"
-  random_dir 10 indir
-  echo "Creating tar archives with each tool"
-  tar -cf tar_archive.tar indir
-  cmprss tar indir cmprss_archive.tar
-  echo "Extracting each archive with the opposite tool"
-  mkdir -p tar_from_cmprss
-  tar -xf cmprss_archive.tar -C tar_from_cmprss
-  mkdir -p cmprss_from_tar
-  cmprss tar --extract tar_archive.tar cmprss_from_tar
-  echo "Comparing the extracted contents"
-  compare indir tar_from_cmprss/indir
-  compare indir cmprss_from_tar/indir
-  echo "No errors detected"
+start_archive() {
+  start_case "$1"
+  mkdir reference_cross cmprss_cross
+  # Pack indir without accidentally archiving an absolute path or its parent.
+  cd -- "$expected"
 }
 
-# Test zip archive interop with the zip/unzip CLIs. Zip has no progress bar,
-# so no --progress flag is passed.
+check_archive() {
+  # Compare the whole extraction root, including any unexpected siblings.
+  diff -qr --no-dereference "$expected" reference_cross
+  diff -qr --no-dereference "$expected" cmprss_cross
+  pass_case
+}
+
 test_zip() {
-  tmpdir
-  echo "Testing zip in $PWD"
-  echo "Creating random data"
-  random_dir 10 indir
-  echo "Creating zip archives with each tool"
-  (cd "$(dirname indir)" && zip -qr zip_archive.zip "$(basename indir)")
-  cmprss zip indir cmprss_archive.zip
-  echo "Extracting each archive with the opposite tool"
-  mkdir -p zip_from_cmprss
-  (cd zip_from_cmprss && unzip -q ../cmprss_archive.zip)
-  mkdir -p cmprss_from_zip
-  cmprss zip --extract zip_archive.zip cmprss_from_zip
-  echo "Comparing the extracted contents"
-  compare indir zip_from_cmprss/indir
-  compare indir cmprss_from_zip/indir
-  echo "No errors detected"
+  start_archive zip
+  zip -qr "$case_dir/reference.zip" indir
+  cmprss zip indir "$case_dir/cmprss.zip"
+  cd -- "$case_dir"
+  unzip -q cmprss.zip -d reference_cross
+  cmprss zip --extract reference.zip cmprss_cross
+  check_archive
 }
 
-# Test 7z archive interop with the 7z CLI (from p7zip). 7z has no --progress
-# flag, so it isn't passed here. -bso0/-bsp0 silence 7z's output/progress noise.
 test_7z() {
-  tmpdir
-  echo "Testing 7z in $PWD"
-  echo "Creating random data"
-  random_dir 10 indir
-  echo "Creating 7z archives with each tool"
-  7z a -bso0 -bsp0 sevenz_archive.7z indir
-  cmprss 7z indir cmprss_archive.7z
-  echo "Extracting each archive with the opposite tool"
-  mkdir -p sevenz_from_cmprss
-  7z x -bso0 -bsp0 "-osevenz_from_cmprss" cmprss_archive.7z
-  mkdir -p cmprss_from_sevenz
-  cmprss 7z --extract sevenz_archive.7z cmprss_from_sevenz
-  echo "Comparing the extracted contents"
-  compare indir sevenz_from_cmprss/indir
-  compare indir cmprss_from_sevenz/indir
-  echo "No errors detected"
+  start_archive 7z
+  7z a -bso0 -bsp0 "$case_dir/reference.7z" indir
+  cmprss 7z indir "$case_dir/cmprss.7z"
+  cd -- "$case_dir"
+  7z x -bso0 -bsp0 -oreference_cross cmprss.7z
+  cmprss 7z --extract reference.7z cmprss_cross
+  check_archive
 }
 
-# Shared helper for tar.<codec> pipeline interop. The first arg is the compound
-# extension; the rest are the tar flags used to compress/extract that codec
-# (e.g. `-z`, `--zstd`, or `-I lzma` for codecs without a short flag).
-# Verifies that cmprss produces archives the tar CLI can read, and vice versa.
-# Pipelines are invoked without a subcommand so --progress isn't accepted; the
-# archive is written to a file, not stdout, which is fine for tests.
-test_tar_pipeline() {
+test_tar() {
+  start_archive tar
+  tar -cf "$case_dir/reference.tar" indir
+  cmprss tar indir "$case_dir/cmprss.tar"
+  cd -- "$case_dir"
+  tar -xf cmprss.tar -C reference_cross
+  cmprss tar --extract reference.tar cmprss_cross
+  check_archive
+}
+
+# For tar pipelines, GNU tar is told which reference codec to use while
+# cmprss infers the pipeline from the compound extension.
+test_tar_archive() {
   local ext="$1"
   shift
-  local tar_flags=("$@")
-  tmpdir
-  echo "Testing $ext pipeline in $PWD"
-  echo "Creating random data"
-  random_dir 10 indir
-  echo "Creating $ext archives with each tool"
-  tar "${tar_flags[@]}" -cf tar_archive."$ext" indir
-  cmprss indir cmprss_archive."$ext"
-  echo "Extracting each archive with the opposite tool"
-  mkdir -p tar_from_cmprss
-  tar "${tar_flags[@]}" -xf cmprss_archive."$ext" -C tar_from_cmprss
-  mkdir -p cmprss_from_tar
-  cmprss --extract tar_archive."$ext" cmprss_from_tar
-  echo "Comparing the extracted contents"
-  compare indir tar_from_cmprss/indir
-  compare indir cmprss_from_tar/indir
-  echo "No errors detected"
+  start_archive "$ext"
+  tar "$@" -cf "$case_dir/reference.$ext" indir
+  cmprss indir "$case_dir/cmprss.$ext"
+  cd -- "$case_dir"
+  tar "$@" -xf "cmprss.$ext" -C reference_cross
+  cmprss --extract "reference.$ext" cmprss_cross
+  check_archive
 }
 
-test_tar_gz() { test_tar_pipeline tar.gz -z; }
-test_tar_xz() { test_tar_pipeline tar.xz -J; }
-test_tar_bz2() { test_tar_pipeline tar.bz2 -j; }
-test_tar_zst() { test_tar_pipeline tar.zst --zstd; }
-# tar has no short flag for these codecs; drive the external CLI via -I.
-test_tar_lzma() { test_tar_pipeline tar.lzma -I lzma; }
-test_tar_br() { test_tar_pipeline tar.br -I brotli; }
-test_tar_lz4() { test_tar_pipeline tar.lz4 -I lz4; }
-test_tar_sz() { test_tar_pipeline tar.sz -I snzip; }
+test_tar_gz() { test_tar_archive tar.gz -z; }
+test_tar_xz() { test_tar_archive tar.xz -J; }
+test_tar_bz2() { test_tar_archive tar.bz2 -j; }
+test_tar_zst() { test_tar_archive tar.zst --zstd; }
+test_tar_lzma() { test_tar_archive tar.lzma -I lzma; }
+test_tar_br() { test_tar_archive tar.br -I brotli; }
+test_tar_lz4() { test_tar_archive tar.lz4 -I lz4; }
+test_tar_sz() { test_tar_archive tar.sz -I snzip; }
 
-# Run all the tests if no arguments are given
-if [ $# -eq 0 ]; then
-  set -- gzip xz bzip2 zstd lz4 lzma brotli snappy tar zip 7z \
-    tar_gz tar_xz tar_bz2 tar_zst tar_lzma tar_br tar_lz4 tar_sz
-fi
-
-# Run the tests given on the command line
-for test in "$@"; do
-  test_"$test"
+for group in "$@"; do
+  test_"$group"
 done

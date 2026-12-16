@@ -37,7 +37,7 @@ build mode='debug':
 # Testing
 # =============================================================================
 
-# Run nextest with default features; pass --no-default-features for a minimal run or `full` for interoperability
+# Run nextest with default features; pass --no-default-features for minimal or `full` for local interop (selected groups: bin/test.sh gzip tar_gz)
 [positional-arguments]
 test *args:
     #!/usr/bin/env bash
