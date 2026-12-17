@@ -143,14 +143,18 @@ pub fn stream_extract(
     guard_file_output(&output, name)?;
     let (input_stream, file_size, pipeline_inner) = open_input(input, name)?;
     let decoder = codec.decoder(input_stream)?;
-    let (writer, target) = prepare_output(output)?;
+    let (mut writer, target) = prepare_output(output)?;
     copy_stream(
         decoder,
-        writer,
+        &mut writer,
         file_size,
         pipeline_inner,
         progress_args,
         target,
     )?;
+    // Reader input bypasses the progress copy, which normally flushes owned outputs.
+    if pipeline_inner && target != OutputTarget::InMemory {
+        writer.flush()?;
+    }
     Ok(())
 }
