@@ -135,11 +135,16 @@ cmprss bundle.tar.gz raw/bundle.tar
 | `.txz`         | `.tar.xz`     |
 | `.tzst`        | `.tar.zst`    |
 
-A leading compound format works too: `cmprss tgz notes` writes `notes.tgz` at a terminal, provided `tgz` isn't an existing path. To pass an archive between commands without an intermediate file:
+A leading compound format works too: `cmprss tgz notes` writes `notes.tgz` at a terminal. Run these commands where there is no path named `tgz`: an existing path takes precedence over the format name.
+
+To restore a gzip-compressed tar stream from stdin without a temporary tar file:
 
 ```bash
-cmprss tar notes | cmprss gzip | cmprss gzip -e | cmprss tar -e -o from_pipe
+set -o pipefail  # Bash: report failure from either side of the pipe
+cat bundle.tar.gz | cmprss tgz -e -o from_pipe
 ```
+
+Replace `cat bundle.tar.gz` with a command that emits gzip-compressed tar bytes. Check the producer's exit status as well as cmprss's; extraction success does not guarantee that bytes after the tar archive ends were validated. In contrast, `cmprss gzip -e | cmprss tar -e -o from_pipe` stages the decoded tar from stdin in a temporary file before extracting.
 
 ## Using as a library
 
