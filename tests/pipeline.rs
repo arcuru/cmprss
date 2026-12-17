@@ -117,6 +117,41 @@ fn test_tar_gz_compress() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+#[test]
+#[cfg(feature = "gzip")]
+fn test_tgz_stdin_extract_without_tempdir() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new()?;
+    let source = dir.child("source");
+    source.child("nested/empty").create_dir_all()?;
+    source
+        .child("nested/data.bin")
+        .write_binary(b"\0\xffdata")?;
+    source.child("empty-file").write_binary(b"")?;
+
+    let archive = Command::cargo_bin("cmprss")?
+        .current_dir(dir.path())
+        .args(["tar.gz", "source"])
+        .assert()
+        .success();
+    assert_cmd::cargo::cargo_bin_cmd!("cmprss")
+        .current_dir(dir.path())
+        .env("TMPDIR", dir.child("missing").path())
+        .args(["tgz", "-e", "-o", "from_pipe"])
+        .write_stdin(archive.get_output().stdout.clone())
+        .assert()
+        .success();
+
+    assert_manifest(
+        dir.child("from_pipe").path(),
+        &["source", "source/nested", "source/nested/empty"],
+        &[
+            ("source/nested/data.bin", b"\0\xffdata"),
+            ("source/empty-file", b""),
+        ],
+    )?;
+    Ok(())
+}
+
 // Test pipeline extraction using tar.gz format
 #[test]
 #[cfg(feature = "gzip")]
