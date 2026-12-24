@@ -39,8 +39,7 @@ mod force {
     }
 
     #[test]
-    fn refuses_overwrite_when_inferring_compression_output()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn force_overwrites_inferred_compression_output() -> Result<(), Box<dyn std::error::Error>> {
         let working_dir = create_working_dir()?;
         let input = working_dir.child("input.txt");
         let archive = working_dir.child("input.txt.gz");
@@ -54,12 +53,33 @@ mod force {
             .failure()
             .stderr(predicate::str::contains("already exists"));
         archive.assert("sentinel archive");
+
+        for ignore_flags in [
+            &["--ignore-pipes"][..],
+            &["--ignore-stdin", "--ignore-stdout"],
+        ] {
+            archive.write_str("sentinel archive")?;
+            assert_cmd::cargo::cargo_bin_cmd!("cmprss")
+                .current_dir(&working_dir)
+                .args(["gzip", "--force", "input.txt"])
+                .args(ignore_flags)
+                .write_stdin("not the disk payload")
+                .assert()
+                .success()
+                .stdout("");
+            input.assert("the real payload");
+            Command::cargo_bin("cmprss")?
+                .current_dir(&working_dir)
+                .args(["gzip", "--extract", "-i", "input.txt.gz"])
+                .assert()
+                .success()
+                .stdout("the real payload");
+        }
         Ok(())
     }
 
     #[test]
-    fn refuses_overwrite_when_inferring_extraction_output() -> Result<(), Box<dyn std::error::Error>>
-    {
+    fn force_overwrites_inferred_extraction_output() -> Result<(), Box<dyn std::error::Error>> {
         let working_dir = create_working_dir()?;
         let input = working_dir.child("input.txt");
         input.write_str("the real payload")?;
@@ -95,6 +115,15 @@ mod force {
         input.write_str("sentinel input")?;
         extract.arg("--force").assert().success();
         input.assert("the real payload");
+
+        input.write_str("sentinel input")?;
+        Command::cargo_bin("cmprss")?
+            .current_dir(&working_dir)
+            .args(["--ignore-pipes", "--force", "input.txt.gz"])
+            .assert()
+            .success();
+        input.assert("the real payload");
+        assert_eq!(std::fs::read(archive.path())?, before);
         Ok(())
     }
 
@@ -148,8 +177,7 @@ mod force {
     }
 
     /// With --force, a trailing existing file in the positional io_list is
-    /// taken as the output and overwritten. Without --force, that trailing
-    /// file gets mistakenly pulled into the input list.
+    /// taken as the output and overwritten when preceded by an input.
     #[test]
     fn overwrites_with_force_positional_output() -> Result<(), Box<dyn std::error::Error>> {
         let working_dir = create_working_dir()?;
@@ -176,6 +204,29 @@ mod force {
         working_dir
             .child("roundtrip.txt")
             .assert("the real payload");
+        Ok(())
+    }
+
+    #[test]
+    fn force_keeps_stdin_to_existing_positional_output() -> Result<(), Box<dyn std::error::Error>> {
+        let working_dir = create_working_dir()?;
+        let archive = working_dir.child("output.gz");
+        archive.write_str("stale archive")?;
+
+        assert_cmd::cargo::cargo_bin_cmd!("cmprss")
+            .current_dir(&working_dir)
+            .args(["gzip", "--force", "output.gz"])
+            .write_stdin("the pipe payload")
+            .assert()
+            .success()
+            .stdout("");
+
+        Command::cargo_bin("cmprss")?
+            .current_dir(&working_dir)
+            .args(["gzip", "--extract", "-i", "output.gz"])
+            .assert()
+            .success()
+            .stdout("the pipe payload");
         Ok(())
     }
 }
