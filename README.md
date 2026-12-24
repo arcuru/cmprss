@@ -84,6 +84,8 @@ cmprss xz -e < file.xz > copy.txt  # no filenames: select xz explicitly
 
 With stdin and an extensionless output name, a codec alone selects extraction. To **compress** in that case, use `cmprss gzip --compress -o compressed < file.txt`.
 
+With `--force` and a single existing file as a positional argument, cmprss treats that file as the destination if stdin is not a terminal and is not ignored. With `--ignore-pipes`, `cmprss gzip --force --ignore-pipes file.txt` instead reads `file.txt` and writes the inferred `file.txt.gz`, replacing it if it exists. Use `-i` or `-o` to explicitly mark a path as the source or destination when stdin is redirected.
+
 When extracting a gzip, bzip2, or xz file to a byte stream, cmprss reads through EOF and writes every member in order. Xz allows zero padding between streams and at EOF, in multiples of four bytes. Invalid padding, trailing junk, and corrupt or truncated members cause an error. Output may already contain decoded bytes when extraction fails.
 
 ### Directories and archives

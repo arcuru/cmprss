@@ -42,6 +42,10 @@ fn check_output_path(path: &Path, force: bool) -> Result {
 /// * If it doesn't exist on disk → output (we'll create it).
 /// * If it exists and is a directory, and the action hint is `Extract` →
 ///   output (extract into the directory).
+/// * If it exists and is not a directory, and `--force` is set → output
+///   only if another input path or usable stdin remains.
+/// * If it exists and is not a directory, and the action hint is `Append` →
+///   output (grow the archive).
 /// * Otherwise → treat as an input. This preserves the existing behavior for
 ///   `cmprss tar file1.txt file2.txt existing_dir/`, where the trailing
 ///   directory is treated as another input to archive.
@@ -80,16 +84,11 @@ fn partition_paths(
             // input — this matches e.g. `cmprss tar dir1/ dir2/`.
             output = Some(path);
             io_list.pop();
-        } else if !path.is_dir() && args.force {
-            // With --force, a trailing existing file is taken as the output
-            // (to overwrite). Without --force we fall through to treating it
-            // as another input.
-            output = Some(path);
-            io_list.pop();
-        } else if !path.is_dir() && action_hint == Some(Action::Append) {
-            // --append takes the trailing existing file as the archive to
-            // grow. Same positional convention as compress: the target is
-            // last, the new inputs are before it.
+        } else if !path.is_dir()
+            && (action_hint == Some(Action::Append)
+                || (args.force
+                    && (!inputs.is_empty() || io_list.len() > 1 || stdin_pipe_usable(args))))
+        {
             output = Some(path);
             io_list.pop();
         }
@@ -108,10 +107,15 @@ fn resolve_input(inputs: Vec<PathBuf>, args: &CommonArgs) -> Result<CmprssInput>
     if !inputs.is_empty() {
         return Ok(CmprssInput::Path(inputs));
     }
-    if !std::io::stdin().is_terminal() && !args.ignore_pipes && !args.ignore_stdin {
+    if stdin_pipe_usable(args) {
         return Ok(CmprssInput::Pipe(std::io::stdin()));
     }
     bail!("No input specified");
+}
+
+/// Whether we can read input from stdin when no input paths remain.
+fn stdin_pipe_usable(args: &CommonArgs) -> bool {
+    !args.ignore_pipes && !args.ignore_stdin && !std::io::stdin().is_terminal()
 }
 
 /// Whether we can send the output to stdout (piped, and the user hasn't
