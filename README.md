@@ -75,6 +75,8 @@ cmprss file.txt.gz > streamed.txt # extract to stdout
 
 If neither name identifies a format, specify it. For example, `cmprss file.txt backup` can't choose a codec; `cmprss gzip file.txt backup` writes gzip data even though `backup` has no extension. Read it back with `cmprss gzip -e backup -o unpacked.txt`.
 
+If a bare format command or alias also names a regular file in the current directory, cmprss reports the ambiguity before writing anything, even with `--force`. Use `./tar` (or `-i tar`) to pass a file named `tar` as input instead.
+
 ### Inputs and destinations
 
 ```bash
@@ -97,6 +99,8 @@ cmprss notes photo.jpg bundle.tar
 cmprss --list bundle.tar
 cmprss -e bundle.tar unpacked      # unpacked/notes/draft.txt and unpacked/photo.jpg
 ```
+
+When packing multiple inputs into a file, an explicit archive format takes precedence over the output suffix. `cmprss tar notes photo.jpg backup.zip` writes TAR, with or without `-c`; `cmprss tar -e backup.zip -o restored` reads it back. The same command with an extensionless destination, such as `backup`, also writes TAR.
 
 If you omit `bundle.tar`, specify the format: `cmprss tar notes photo.jpg` at a terminal names the archive after its first input (`notes.tar`). To add entries to an existing tar or zip, put the new paths first and the archive last:
 

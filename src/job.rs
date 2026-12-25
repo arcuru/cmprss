@@ -466,17 +466,22 @@ fn guess_from_filenames(
     let input = match input {
         [single] => single,
         _ => {
+            let output_is_dir = output.is_dir();
+            // For multiple inputs and a file destination, a supplied format
+            // is enough to pack the inputs, regardless of the output suffix.
+            if !output_is_dir && let Some(c) = compressor {
+                return Ok((c, Action::Compress));
+            }
             if let Some(c) = get_compressor_from_filename(output) {
                 return Ok((c, Action::Compress));
             }
-            if output.is_dir()
+            if output_is_dir
                 && let Some(first) = input.first()
                 && let Some(c) = get_compressor_from_filename(first)
             {
                 return Ok((c, Action::Extract));
             }
-            // No extension hint anywhere, but we were given a compressor —
-            // assume the user wants to extract multiple archives to a directory.
+            // An existing directory can still be an extraction destination.
             let c = compressor.ok_or_else(|| anyhow!("Could not determine compressor to use"))?;
             return Ok((c, Action::Extract));
         }

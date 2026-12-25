@@ -1,7 +1,8 @@
-use clap::{CommandFactory, Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use clap_complete::Shell;
 use cmprss::job::{Action, get_job};
 use cmprss::{CommonArgs, Compressor, Pipeline, Result};
+use std::{ffi::OsString, path::Path};
 
 #[cfg(feature = "brotli")]
 use cmprss::{Brotli, BrotliArgs};
@@ -104,6 +105,37 @@ enum Format {
     Manpage,
 }
 
+fn check_format_collision(cli: &clap::Command, raw_args: &[OsString], format: &str) -> Result {
+    let Some(subcommand) = cli.find_subcommand(format) else {
+        return Ok(());
+    };
+    let spellings = || std::iter::once(format).chain(subcommand.get_all_aliases());
+    if !spellings().any(|name| Path::new(name).is_file()) {
+        return Ok(());
+    }
+
+    // Clap reports the canonical subcommand name, not its spelling or position.
+    // On a potential collision, let Clap find the first prefix that selects
+    // this codec, so a token consumed as an option value isn't mistaken for it.
+    let selected = raw_args.iter().enumerate().skip(1).find_map(|(i, arg)| {
+        let token = arg.to_str()?;
+        (spellings().any(|name| token == name)
+            && cli
+                .clone()
+                .try_get_matches_from(&raw_args[..=i])
+                .is_ok_and(|m| m.subcommand_name() == Some(format)))
+        .then_some(token)
+    });
+    if let Some(token) = selected
+        && Path::new(token).is_file()
+    {
+        anyhow::bail!(
+            "Ambiguous format argument '{token}': a file has the same name. Use './{token}' to select the file as input."
+        );
+    }
+    Ok(())
+}
+
 /// If the first positional arg looks like a dotted format string (e.g.
 /// `tar.gz`, `tgz`) and isn't an existing path on disk, remove it from
 /// `io_list` and return the equivalent compressor chain. This gives the
@@ -111,7 +143,7 @@ enum Format {
 /// without cluttering `--help` with every permutation.
 fn take_format_prefix(args: &mut CommonArgs) -> Option<Box<dyn Compressor>> {
     let first = args.io_list.first()?;
-    if std::path::Path::new(first).exists() {
+    if Path::new(first).exists() {
         return None;
     }
     let pipeline = Pipeline::from_format_str(first)?.with_progress_args(args.progress_args);
@@ -141,8 +173,21 @@ fn command(compressor: Option<Box<dyn Compressor>>, args: &CommonArgs) -> Result
     }
 }
 
-fn main() {
-    let args = CmprssArgs::parse();
+fn run() -> Result {
+    let raw_args: Vec<_> = std::env::args_os().collect();
+    let mut cli = CmprssArgs::command();
+    let matches = cli
+        .try_get_matches_from_mut(&raw_args)
+        .unwrap_or_else(|err| err.exit());
+    let args = CmprssArgs::from_arg_matches(&matches).unwrap_or_else(|err| err.exit());
+    if let Some(format) = matches.subcommand_name()
+        && !matches!(
+            args.format,
+            Some(Format::Completions { .. } | Format::Manpage)
+        )
+    {
+        check_format_collision(&cli, &raw_args, format)?;
+    }
     match args.format {
         #[cfg(feature = "tar")]
         Some(Format::Tar(a)) => command(Some(Box::new(Tar::new(&a))), &a.common_args),
@@ -174,7 +219,10 @@ fn main() {
             command(compressor, &base_args)
         }
     }
-    .unwrap_or_else(|e| {
+}
+
+fn main() {
+    run().unwrap_or_else(|e| {
         eprintln!("ERROR(cmprss): {}", e);
         std::process::exit(1);
     });

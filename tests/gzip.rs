@@ -32,6 +32,35 @@ mod gzip {
         Ok(())
     }
 
+    #[test]
+    fn alias_collision_checks_the_spelling_used() -> Result<(), Box<dyn std::error::Error>> {
+        let cwd = TempDir::new()?;
+        cwd.child("gz").write_binary(PAYLOAD)?;
+        let archive = cwd.child("out.gz");
+
+        std::process::Command::cargo_bin("cmprss")?
+            .current_dir(&cwd)
+            .args(["--ignore-pipes", "gz", "./gz", "out.gz"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("Ambiguous format argument 'gz'"))
+            .stderr(predicate::str::contains("./gz"));
+        archive.assert(predicate::path::missing());
+
+        // An alias consumed as an option value is not the format token.
+        std::process::Command::cargo_bin("cmprss")?
+            .current_dir(&cwd)
+            .args(["-i", "gz", "gzip", "--ignore-pipes", "./gz", "out.gz"])
+            .assert()
+            .success();
+        command("gzip", &cwd)?
+            .args(["--extract", "out.gz"])
+            .assert()
+            .success()
+            .stdout(PAYLOAD);
+        Ok(())
+    }
+
     mod roundtrip {
         use super::*;
 
