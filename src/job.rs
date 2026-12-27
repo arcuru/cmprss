@@ -11,6 +11,7 @@ use is_terminal::IsTerminal;
 use std::path::{Path, PathBuf};
 
 use crate::backends::{self, Pipeline};
+use crate::progress::ProgressArgs;
 use crate::utils::{CmprssInput, CmprssOutput, CommonArgs, Compressor, Result};
 
 /// Extract an action hint from the CLI flags. Returns `None` when the user
@@ -51,6 +52,7 @@ fn check_output_path(path: &Path, force: bool) -> Result {
 ///   directory is treated as another input to archive.
 fn partition_paths(
     args: &CommonArgs,
+    mut io_list: &[String],
     action_hint: Option<Action>,
 ) -> Result<(Vec<PathBuf>, Option<PathBuf>)> {
     let mut inputs = Vec::new();
@@ -70,31 +72,30 @@ fn partition_paths(
         None => None,
     };
 
-    let mut io_list = args.io_list.clone();
     if output.is_none()
-        && let Some(possible_output) = io_list.last()
+        && let Some((possible_output, remaining)) = io_list.split_last()
     {
         let path = PathBuf::from(possible_output);
         if !path.try_exists()? {
             output = Some(path);
-            io_list.pop();
+            io_list = remaining;
         } else if path.is_dir() && action_hint == Some(Action::Extract) {
             // Only treat an existing directory as the output when the user
             // hinted extraction. In Compress/Unknown, we keep it as another
             // input — this matches e.g. `cmprss tar dir1/ dir2/`.
             output = Some(path);
-            io_list.pop();
+            io_list = remaining;
         } else if !path.is_dir()
             && (action_hint == Some(Action::Append)
                 || (args.force
                     && (!inputs.is_empty() || io_list.len() > 1 || stdin_pipe_usable(args))))
         {
             output = Some(path);
-            io_list.pop();
+            io_list = remaining;
         }
     }
 
-    for input in &io_list {
+    for input in io_list {
         inputs.push(get_path(input).ok_or_else(|| anyhow!("Specified input path does not exist"))?);
     }
 
@@ -146,7 +147,22 @@ pub enum Action {
     Append,
 }
 
+/// Resolve an optional positional format prefix before partitioning paths.
+/// Existing paths are never treated as formats.
+fn format_prefix(args: &CommonArgs) -> Option<(Box<dyn Compressor>, &[String])> {
+    let (first, rest) = args.io_list.split_first()?;
+    if Path::new(first).exists() {
+        return None;
+    }
+    let chain = backends::chain_from_format_str_with_progress(first, args.progress_args)?;
+    let pipeline = Pipeline::with_format(chain, first.clone()).ok()?;
+    Some((Box::new(pipeline), rest))
+}
+
 /// Parse the common args and determine the details of the job requested.
+///
+/// Without a supplied compressor, a positional format prefix can select one.
+/// CLI progress settings are applied only to stages constructed here.
 ///
 /// The resolution has three phases:
 /// 1. Collect explicit signals from CLI flags (action hint, `-i`/`-o`, the
@@ -156,13 +172,21 @@ pub enum Action {
 ///    branches on how the output is determined: an explicit path, stdout pipe,
 ///    or a filename we invent from the resolved compressor + action.
 pub fn get_job(compressor: Option<Box<dyn Compressor>>, common_args: &CommonArgs) -> Result<Job> {
+    let (compressor, io_list) = if compressor.is_none()
+        && let Some((prefix, rest)) = format_prefix(common_args)
+    {
+        (Some(prefix), rest)
+    } else {
+        (compressor, common_args.io_list.as_slice())
+    };
+    let progress_args = common_args.progress_args;
     // --list short-circuits the output/action machinery: there's no output
     // file, the action is fixed, and we only need the input and compressor.
     if common_args.list {
-        let (input_paths, _) = partition_paths(common_args, Some(Action::List))?;
+        let (input_paths, _) = partition_paths(common_args, io_list, Some(Action::List))?;
         let input = resolve_input(input_paths, common_args)?;
         let compressor = compressor
-            .or_else(|| get_compressor_from_filename(get_input_filename(&input).ok()?))
+            .or_else(|| compressor_from_filename(get_input_filename(&input).ok()?, progress_args))
             .ok_or_else(|| anyhow!("Could not determine compressor to use"))?;
         return Ok(Job {
             compressor,
@@ -174,14 +198,15 @@ pub fn get_job(compressor: Option<Box<dyn Compressor>>, common_args: &CommonArgs
     }
 
     let action_hint = action_from_flags(common_args);
-    let (input_paths, output_path) = partition_paths(common_args, action_hint)?;
+    let (input_paths, output_path) = partition_paths(common_args, io_list, action_hint)?;
     let input = resolve_input(input_paths, common_args)?;
 
     let output = output_path
         .map(CmprssOutput::Path)
         .or_else(|| stdout_pipe_usable(common_args).then(|| CmprssOutput::Pipe(std::io::stdout())));
     if let Some(output) = output {
-        let (compressor, action) = finalize_with_output(compressor, action_hint, &input, &output)?;
+        let (compressor, action) =
+            finalize_with_output(compressor, action_hint, &input, &output, progress_args)?;
         return Ok(Job {
             compressor,
             input,
@@ -192,7 +217,8 @@ pub fn get_job(compressor: Option<Box<dyn Compressor>>, common_args: &CommonArgs
 
     // With no output path or usable stdout pipe, we must invent a filename,
     // which requires the compressor and action up front.
-    let (compressor, action) = finalize_without_output(compressor, action_hint, &input)?;
+    let (compressor, action) =
+        finalize_without_output(compressor, action_hint, &input, progress_args)?;
     let default_name = match action {
         Action::Compress => compressor.default_compressed_filename(get_input_filename(&input)?),
         Action::Extract => compressor.default_extracted_filename(get_input_filename(&input)?),
@@ -219,9 +245,10 @@ fn finalize_with_output(
     mut action: Option<Action>,
     input: &CmprssInput,
     output: &CmprssOutput,
+    progress_args: ProgressArgs,
 ) -> Result<(Box<dyn Compressor>, Action)> {
     if compressor.is_none() || action.is_none() {
-        fill_missing_from_io(&mut compressor, &mut action, input, output)?;
+        fill_missing_from_io(&mut compressor, &mut action, input, output, progress_args)?;
     }
     let compressor = compressor.ok_or_else(|| anyhow!("Could not determine compressor to use"))?;
     let action = action.ok_or_else(|| anyhow!("Could not determine action to take"))?;
@@ -235,6 +262,7 @@ fn finalize_without_output(
     compressor: Option<Box<dyn Compressor>>,
     action: Option<Action>,
     input: &CmprssInput,
+    progress_args: ProgressArgs,
 ) -> Result<(Box<dyn Compressor>, Action)> {
     let input_path = get_input_filename(input)?;
     match action {
@@ -244,7 +272,7 @@ fn finalize_without_output(
         }
         Some(Action::Extract) => {
             let c = compressor
-                .or_else(|| get_compressor_from_filename(input_path))
+                .or_else(|| compressor_from_filename(input_path, progress_args))
                 .ok_or_else(|| anyhow!("Could not determine compressor to use"))?;
             Ok((c, Action::Extract))
         }
@@ -267,7 +295,7 @@ fn finalize_without_output(
             }
             None => {
                 // The input has to be something we can identify as an archive.
-                let c = get_compressor_from_filename(input_path)
+                let c = compressor_from_filename(input_path, progress_args)
                     .ok_or_else(|| anyhow!("Could not determine compressor to use"))?;
                 Ok((c, Action::Extract))
             }
@@ -283,11 +311,13 @@ fn fill_missing_from_io(
     action: &mut Option<Action>,
     input: &CmprssInput,
     output: &CmprssOutput,
+    progress_args: ProgressArgs,
 ) -> Result {
+    let infer = |path: &Path| compressor_from_filename(path, progress_args);
     match *action {
         Some(Action::Compress) => {
             if let CmprssOutput::Path(path) = output {
-                *compressor = get_compressor_from_filename(path);
+                *compressor = infer(path);
             }
         }
         // List is handled by the short-circuit at the top of get_job.
@@ -298,7 +328,7 @@ fn fill_missing_from_io(
             match output {
                 CmprssOutput::Path(path) => {
                     if compressor.is_none() {
-                        *compressor = get_compressor_from_filename(path);
+                        *compressor = infer(path);
                     }
                 }
                 _ => bail!("--append requires an archive path, not a pipe, as the target"),
@@ -309,22 +339,22 @@ fn fill_missing_from_io(
                 let [archive_path] = paths.as_slice() else {
                     bail!("Expected exactly one input archive");
                 };
-                *compressor = get_compressor_from_filename(archive_path);
+                *compressor = infer(archive_path);
             }
         }
         None => match (input, output) {
             (CmprssInput::Path(paths), CmprssOutput::Path(path)) => match paths.as_slice() {
                 [single] if path.is_dir() => {
                     if compressor.is_none() {
-                        *compressor =
-                            Some(get_compressor_from_filename(single).ok_or_else(|| {
-                                anyhow!("Could not determine compressor for {:?}", single)
-                            })?);
+                        *compressor = Some(infer(single).ok_or_else(|| {
+                            anyhow!("Could not determine compressor for {:?}", single)
+                        })?);
                     }
                     *action = Some(Action::Extract);
                 }
                 _ => {
-                    let (c, a) = guess_from_filenames(paths, path, compressor.take())?;
+                    let (c, a) =
+                        guess_from_filenames(paths, path, compressor.take(), progress_args)?;
                     *compressor = Some(c);
                     *action = Some(a);
                 }
@@ -345,7 +375,7 @@ fn fill_missing_from_io(
                     if paths.len() != 1 {
                         bail!("Expected exactly one input file when writing to stdout");
                     }
-                    *compressor = get_compressor_from_filename(first);
+                    *compressor = infer(first);
                     if compressor.is_some() {
                         *action = Some(Action::Extract);
                     } else {
@@ -365,7 +395,7 @@ fn fill_missing_from_io(
                         },
                     );
                 } else {
-                    *compressor = get_compressor_from_filename(path);
+                    *compressor = infer(path);
                     if compressor.is_some() {
                         *action = Some(Action::Compress);
                     } else {
@@ -400,6 +430,13 @@ fn get_input_filename(input: &CmprssInput) -> Result<&Path> {
 
 /// Get a compressor pipeline from a filename by scanning extensions right-to-left
 pub fn get_compressor_from_filename(filename: &Path) -> Option<Box<dyn Compressor>> {
+    compressor_from_filename(filename, ProgressArgs::default())
+}
+
+fn compressor_from_filename(
+    filename: &Path,
+    progress_args: ProgressArgs,
+) -> Option<Box<dyn Compressor>> {
     let file_name = filename.file_name()?.to_str()?;
     let parts: Vec<&str> = file_name.split('.').collect();
 
@@ -414,7 +451,7 @@ pub fn get_compressor_from_filename(filename: &Path) -> Option<Box<dyn Compresso
     // shortcuts like `tgz` (which expand to `[tar, gz]`).
     let mut chain: Vec<Box<dyn Compressor>> = Vec::new();
     for ext in parts[1..].iter().rev() {
-        match backends::chain_from_ext(ext) {
+        match backends::chain_from_ext_with_progress(ext, progress_args) {
             Some(stage) => {
                 // stage is innermost→outermost; we walk the filename
                 // right-to-left so we push outermost first.
@@ -450,7 +487,9 @@ fn guess_from_filenames(
     input: &[PathBuf],
     output: &Path,
     compressor: Option<Box<dyn Compressor>>,
+    progress_args: ProgressArgs,
 ) -> Result<(Box<dyn Compressor>, Action)> {
+    let infer = |path: &Path| compressor_from_filename(path, progress_args);
     let input = match input {
         [single] => single,
         _ => {
@@ -460,12 +499,12 @@ fn guess_from_filenames(
             if !output_is_dir && let Some(c) = compressor {
                 return Ok((c, Action::Compress));
             }
-            if let Some(c) = get_compressor_from_filename(output) {
+            if let Some(c) = infer(output) {
                 return Ok((c, Action::Compress));
             }
             if output_is_dir
                 && let Some(first) = input.first()
-                && let Some(c) = get_compressor_from_filename(first)
+                && let Some(c) = infer(first)
             {
                 return Ok((c, Action::Extract));
             }
@@ -475,8 +514,8 @@ fn guess_from_filenames(
         }
     };
 
-    let output_guess = get_compressor_from_filename(output);
-    let input_guess = get_compressor_from_filename(input);
+    let output_guess = infer(output);
+    let input_guess = infer(input);
 
     // If the user supplied a compressor via subcommand, pick the action by
     // matching its name against the input/output extensions.
@@ -523,11 +562,13 @@ fn guess_from_filenames(
 
             if layer_added == output_file {
                 // input="archive.tar", output="archive.tar.gz" — add the outer layer only.
-                let single = backends::compressor_from_str(output_ext).unwrap_or(c);
+                let single = backends::compressor_from_str_with_progress(output_ext, progress_args)
+                    .unwrap_or(c);
                 Ok((single, Action::Compress))
             } else if layer_stripped == input_file {
                 // input="archive.tar.gz", output="archive.tar" — strip the outer layer only.
-                let single = backends::compressor_from_str(input_ext).unwrap_or(e);
+                let single = backends::compressor_from_str_with_progress(input_ext, progress_args)
+                    .unwrap_or(e);
                 Ok((single, Action::Extract))
             } else if output.is_dir() {
                 Ok((e, Action::Extract))

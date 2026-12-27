@@ -10,7 +10,7 @@ use std::path::Path;
 use tar::{Archive, Builder, EntryType, Header};
 use tempfile::tempfile;
 
-use super::containers::total_input_bytes;
+use super::containers::input_progress_bar;
 use crate::progress::{OutputTarget, ProgressArgs, ProgressReader, create_progress_bar};
 #[cfg(feature = "cli")]
 use crate::utils::CommonArgs;
@@ -57,11 +57,7 @@ impl Compressor for Tar {
         let bar = if matches!(output, CmprssOutput::Pipe(_)) {
             None
         } else {
-            let total = match &input {
-                CmprssInput::Path(paths) => Some(total_input_bytes(paths)),
-                _ => None,
-            };
-            create_progress_bar(total, self.progress_args.progress, OutputTarget::File)
+            input_progress_bar(&input, self.progress_args.progress)
         };
         match output {
             CmprssOutput::Path(path) => {
@@ -180,11 +176,7 @@ impl Compressor for Tar {
         file.set_len(end_of_entries)?;
         file.seek(SeekFrom::Start(end_of_entries))?;
 
-        let total = match &input {
-            CmprssInput::Path(paths) => Some(total_input_bytes(paths)),
-            _ => None,
-        };
-        let bar = create_progress_bar(total, self.progress_args.progress, OutputTarget::File);
+        let bar = input_progress_bar(&input, self.progress_args.progress);
         self.compress_internal(input, &mut Builder::new(file), bar.as_ref())?;
         if let Some(b) = bar {
             b.finish();
