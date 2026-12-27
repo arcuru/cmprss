@@ -1,79 +1,132 @@
 #![cfg(all(feature = "tar", feature = "cli"))]
 
-#[allow(dead_code)]
 mod compare {
-    use assert_cmd::prelude::*;
-    use assert_fs::fixture::PathChild;
-    use std::path::PathBuf;
-    use std::process::Command;
+    mod tar {
+        use assert_cmd::prelude::*;
+        use assert_fs::TempDir;
+        use std::fs::{self, File, FileTimes};
+        #[cfg(unix)]
+        use std::os::unix::fs::PermissionsExt;
+        use std::path::Path;
+        use std::process::Command;
+        use std::time::{Duration, UNIX_EPOCH};
 
-    mod utils {
-        use super::*;
-        use rand::RngExt as _;
+        const MTIME_SECS: u64 = 1_700_000_000;
+        const EXECUTABLE: &str = "orig/nested/file-513";
 
-        /// Asserts that the two directories are identical
-        pub fn assert_directory(left: PathBuf, right: PathBuf) {
-            let left_entries = std::fs::read_dir(&left).unwrap();
-            let right_entries = std::fs::read_dir(&right).unwrap();
+        fn set_mtime(path: &Path, seconds: u64) {
+            File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_times(FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(seconds)))
+                .unwrap();
+        }
 
-            // Fix the sorting of entries, as it's platform dependent
-            let mut left_entries: Vec<_> = left_entries.map(|entry| entry.unwrap()).collect();
-            let mut right_entries: Vec<_> = right_entries.map(|entry| entry.unwrap()).collect();
-            left_entries.sort_by_key(|entry| entry.file_name());
-            right_entries.sort_by_key(|entry| entry.file_name());
+        fn create_fixture(root: &Path) {
+            fs::create_dir_all(root.join("orig/nested/empty")).unwrap();
+            // Exercise TAR block boundaries and larger binary payloads. Each
+            // file can be regenerated independently from its name and length.
+            for (relative, len) in [
+                ("orig/file-0", 0),
+                ("orig/file-1", 1),
+                ("orig/nested/file-511", 511),
+                ("orig/nested/file-512", 512),
+                (EXECUTABLE, 513),
+                ("orig/file-8191", 8191),
+                ("orig/file-8192", 8192),
+                ("orig/nested/file-8193", 8193),
+            ] {
+                let path = root.join(relative);
+                let data: Vec<u8> = (0..len).map(|i| ((73 * i + 90) % 256) as u8).collect();
+                fs::write(&path, data).unwrap();
+                #[cfg(unix)]
+                {
+                    let mode = if relative == EXECUTABLE { 0o755 } else { 0o644 };
+                    fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+                }
+                set_mtime(&path, MTIME_SECS);
+            }
+        }
 
-            // The zip below only compares paired entries, so an empty side would
-            // compare nothing and pass. Require equal counts to catch missing and
-            // extra entries.
+        fn assert_directory(case: &str, expected: &Path, actual: &Path, relative: &Path) {
+            let sorted_names = |root: &Path| {
+                let mut names: Vec<_> = fs::read_dir(root.join(relative))
+                    .unwrap()
+                    .map(|entry| entry.unwrap().file_name())
+                    .collect();
+                names.sort();
+                names
+            };
+            let expected_names = sorted_names(expected);
+            let actual_names = sorted_names(actual);
             assert_eq!(
-                left_entries.len(),
-                right_entries.len(),
-                "entry count mismatch between {} and {}",
-                left.display(),
-                right.display()
+                expected_names.len(),
+                actual_names.len(),
+                "{case}: entry count mismatch at {}: expected {expected_names:?}, got {actual_names:?}",
+                relative.display()
             );
-
-            for (left_entry, right_entry) in left_entries.iter().zip(right_entries) {
-                assert_eq!(left_entry.file_name(), right_entry.file_name());
-
-                let left_path = left_entry.path();
-                let right_path = right_entry.path();
-
-                if left_entry.file_type().unwrap().is_dir() {
-                    assert!(right_entry.file_type().unwrap().is_dir());
-                    assert_directory(left_path, right_path);
+            for (expected_name, actual_name) in expected_names.into_iter().zip(actual_names) {
+                let relative = relative.join(expected_name);
+                assert_eq!(
+                    relative,
+                    relative.with_file_name(actual_name),
+                    "{case}: relative path mismatch"
+                );
+                let expected_path = expected.join(&relative);
+                let actual_path = actual.join(&relative);
+                let expected_meta = fs::symlink_metadata(&expected_path).unwrap();
+                let actual_meta = fs::symlink_metadata(&actual_path).unwrap();
+                assert_eq!(
+                    expected_meta.file_type(),
+                    actual_meta.file_type(),
+                    "{case}: entry type mismatch at {}",
+                    relative.display()
+                );
+                if expected_meta.is_dir() {
+                    assert_directory(case, expected, actual, &relative);
                 } else {
-                    let left_data = std::fs::read(&left_path).unwrap();
-                    let right_data = std::fs::read(&right_path).unwrap();
-
-                    assert_eq!(left_data, right_data);
+                    assert!(
+                        expected_meta.is_file(),
+                        "unexpected fixture entry: {relative:?}"
+                    );
+                    let entry = format!(
+                        "{case}: {} ({} bytes)",
+                        relative.display(),
+                        expected_meta.len()
+                    );
+                    assert!(
+                        fs::read(expected_path).unwrap() == fs::read(actual_path).unwrap(),
+                        "{entry}: file bytes mismatch (restored length: {})",
+                        actual_meta.len()
+                    );
+                    #[cfg(unix)]
+                    assert_eq!(
+                        expected_meta.permissions().mode() & 0o111,
+                        actual_meta.permissions().mode() & 0o111,
+                        "{entry}: executable bits mismatch"
+                    );
+                    let mtime_secs = |meta: &fs::Metadata| {
+                        meta.modified()
+                            .unwrap()
+                            .duration_since(UNIX_EPOCH)
+                            .ok()
+                            .map(|time| time.as_secs())
+                    };
+                    assert_eq!(
+                        mtime_secs(&expected_meta),
+                        mtime_secs(&actual_meta),
+                        "{entry}: mtime seconds mismatch"
+                    );
                 }
             }
         }
 
-        /// Create a directory filled with random files
-        pub fn create_random_files(dir: PathBuf, count: usize) {
-            let mut rng = rand::rng();
-            std::fs::create_dir_all(&dir).unwrap();
-
-            for i in 0..count {
-                let path = format!("{}/file-{}", dir.display(), i);
-                let data: Vec<u8> = (0..rng.random_range(0..1000))
-                    .map(|_| rng.random())
-                    .collect();
-                std::fs::write(path, data).unwrap();
-            }
-        }
-    }
-
-    mod tar {
-        use super::*;
-
-        fn tar_dir(dir: PathBuf, archive: PathBuf) {
-            // The current directory matters, as tar uses the relative path for the paths inside the tar file
-            let output = std::process::Command::new("tar")
+        fn tar_dir(dir: &Path, archive: &Path) {
+            // Run from the parent so the archive contains the source basename.
+            let output = Command::new("tar")
                 .arg("cf")
-                .arg(archive.to_str().unwrap())
+                .arg(archive)
                 .arg(dir.file_name().unwrap())
                 .current_dir(dir.parent().unwrap())
                 .output()
@@ -85,12 +138,16 @@ mod compare {
             );
         }
 
-        fn untar_archive(archive: PathBuf, output_dir: PathBuf) {
-            let output = std::process::Command::new("tar")
-                .arg("xf")
-                .arg(archive.to_str().unwrap())
+        fn untar_archive(archive: &Path, output_dir: &Path) {
+            let mut command = Command::new("tar");
+            // Restore archived permissions even under a restrictive umask.
+            #[cfg(unix)]
+            command.arg("-p");
+            let output = command
+                .arg("-xf")
+                .arg(archive)
                 .arg("-C")
-                .arg(output_dir.to_str().unwrap())
+                .arg(output_dir)
                 .output()
                 .expect("Failed to execute tar");
             assert!(
@@ -100,152 +157,132 @@ mod compare {
             );
         }
 
-        fn cmprss_dir(dir: PathBuf, archive: PathBuf) {
+        fn cmprss_dir(dir: &Path, archive: &Path) {
             Command::cargo_bin("cmprss")
                 .unwrap()
                 .arg("tar")
-                .arg(dir.to_str().unwrap())
-                .arg(archive.to_str().unwrap())
+                .arg(dir)
+                .arg(archive)
                 .assert()
                 .success();
         }
 
-        fn dcmprss_archive(archive: PathBuf, output_dir: PathBuf) {
+        fn dcmprss_archive(archive: &Path, output_dir: &Path) {
             Command::cargo_bin("cmprss")
                 .unwrap()
                 .arg("tar")
                 .arg("--extract")
-                .arg(archive.to_str().unwrap())
-                .arg(output_dir.to_str().unwrap())
+                .arg(archive)
+                .arg(output_dir)
                 .assert()
                 .success();
         }
 
+        fn compare_pair(case: &str, pack: fn(&Path, &Path), unpack: fn(&Path, &Path)) {
+            let temp = TempDir::new().unwrap();
+            let expected = temp.path().join("expected");
+            let actual = temp.path().join("actual");
+            let archive = temp.path().join("archive.tar");
+            create_fixture(&expected);
+            fs::create_dir(&actual).unwrap();
+
+            pack(&expected.join("orig"), &archive);
+            unpack(&archive, &actual);
+            assert_directory(case, &expected, &actual, Path::new("."));
+        }
+
         #[test]
         fn tar_tar() {
-            let tmpdir = assert_fs::TempDir::new().unwrap();
-            let starting_dir = tmpdir.child("orig").to_path_buf();
-            let working_dir = assert_fs::TempDir::new().unwrap();
-            let archive = working_dir.child("tar.tar").to_path_buf();
-
-            utils::create_random_files(starting_dir.clone(), 10);
-
-            // Run tar on the initial directory
-            tar_dir(starting_dir.clone(), archive.clone());
-
-            // Untar the tar file using tar
-            let output_dir = assert_fs::TempDir::new().unwrap();
-            untar_archive(archive, output_dir.to_path_buf());
-
-            // Now compare the two directories
-            utils::assert_directory(output_dir.to_path_buf(), tmpdir.to_path_buf());
+            compare_pair("tar_tar", tar_dir, untar_archive);
         }
 
         #[test]
         fn cmprss_cmprss() {
-            let tmpdir = assert_fs::TempDir::new().unwrap();
-            let starting_dir = tmpdir.child("orig").to_path_buf();
-            let working_dir = assert_fs::TempDir::new().unwrap();
-            let archive = working_dir.child("tar.tar").to_path_buf();
-
-            utils::create_random_files(starting_dir.clone(), 10);
-
-            // Run tar on the initial directory
-            cmprss_dir(starting_dir.clone(), archive.clone());
-
-            // Untar the tar file using tar
-            let output_dir = assert_fs::TempDir::new().unwrap();
-            dcmprss_archive(archive, output_dir.to_path_buf());
-
-            // Now compare the two directories
-            utils::assert_directory(output_dir.to_path_buf(), tmpdir.to_path_buf());
+            compare_pair("cmprss_cmprss", cmprss_dir, dcmprss_archive);
         }
 
         #[test]
         fn cmprss_tar() {
-            let tmpdir = assert_fs::TempDir::new().unwrap();
-            let starting_dir = tmpdir.child("orig").to_path_buf();
-            let working_dir = assert_fs::TempDir::new().unwrap();
-            let archive = working_dir.child("tar.tar").to_path_buf();
-
-            utils::create_random_files(starting_dir.clone(), 10);
-
-            // Run tar on the initial directory
-            cmprss_dir(starting_dir.clone(), archive.clone());
-
-            // Untar the tar file using tar
-            let output_dir = assert_fs::TempDir::new().unwrap();
-            untar_archive(archive, output_dir.to_path_buf());
-
-            // Now compare the two directories
-            utils::assert_directory(output_dir.to_path_buf(), tmpdir.to_path_buf());
+            compare_pair("cmprss_tar", cmprss_dir, untar_archive);
         }
 
         #[test]
         fn tar_cmprss() {
-            let tmpdir = assert_fs::TempDir::new().unwrap();
-            let starting_dir = tmpdir.child("orig").to_path_buf();
-            let working_dir = assert_fs::TempDir::new().unwrap();
-            let archive = working_dir.child("tar.tar").to_path_buf();
-
-            utils::create_random_files(starting_dir.clone(), 10);
-
-            // Run tar on the initial directory
-            tar_dir(starting_dir.clone(), archive.clone());
-
-            // Untar the tar file using tar
-            let output_dir = assert_fs::TempDir::new().unwrap();
-            dcmprss_archive(archive, output_dir.to_path_buf());
-
-            // Now compare the two directories
-            utils::assert_directory(output_dir.to_path_buf(), tmpdir.to_path_buf());
+            compare_pair("tar_cmprss", tar_dir, dcmprss_archive);
         }
 
-        // Negative controls for the helpers above: each must fail on the
-        // corrupted input it guards against, so a helper regression that
-        // silently passes cannot go unnoticed.
+        fn compare_modified_fixture(case: &str, modify: impl FnOnce(&Path)) {
+            let expected = TempDir::new().unwrap();
+            let actual = TempDir::new().unwrap();
+            create_fixture(expected.path());
+            create_fixture(actual.path());
+            modify(actual.path());
+            assert_directory(case, expected.path(), actual.path(), Path::new("."));
+        }
 
         #[test]
         #[should_panic(expected = "entry count mismatch")]
         fn assert_directory_fails_on_missing_entries() {
-            let expected = assert_fs::TempDir::new().unwrap();
-            let extracted = assert_fs::TempDir::new().unwrap();
-            utils::create_random_files(expected.to_path_buf(), 3);
-
-            // The extraction stayed empty; zip would compare nothing and pass
-            utils::assert_directory(extracted.to_path_buf(), expected.to_path_buf());
+            compare_modified_fixture("missing entries", |root| {
+                fs::remove_dir_all(root.join("orig")).unwrap();
+            });
         }
 
         #[test]
         #[should_panic(expected = "entry count mismatch")]
         fn assert_directory_fails_on_extra_entries() {
-            let expected = assert_fs::TempDir::new().unwrap();
-            let extracted = assert_fs::TempDir::new().unwrap();
-            utils::create_random_files(expected.to_path_buf(), 2);
-            utils::create_random_files(extracted.to_path_buf(), 3);
+            compare_modified_fixture("extra entries", |root| {
+                fs::write(root.join("orig/extra"), []).unwrap();
+            });
+        }
 
-            utils::assert_directory(extracted.to_path_buf(), expected.to_path_buf());
+        #[test]
+        #[should_panic(expected = "file bytes mismatch")]
+        fn assert_directory_fails_on_changed_bytes() {
+            compare_modified_fixture("changed bytes", |root| {
+                let path = root.join(EXECUTABLE);
+                let mut data = fs::read(&path).unwrap();
+                data[0] ^= 1;
+                fs::write(&path, data).unwrap();
+                set_mtime(&path, MTIME_SECS);
+            });
+        }
+
+        #[cfg(unix)]
+        #[test]
+        #[should_panic(expected = "executable bits mismatch")]
+        fn assert_directory_fails_on_lost_executable_bits() {
+            compare_modified_fixture("lost executable bits", |root| {
+                fs::set_permissions(root.join(EXECUTABLE), fs::Permissions::from_mode(0o644))
+                    .unwrap();
+            });
+        }
+
+        #[test]
+        #[should_panic(expected = "mtime seconds mismatch")]
+        fn assert_directory_fails_on_changed_mtime() {
+            compare_modified_fixture("changed mtime", |root| {
+                set_mtime(&root.join(EXECUTABLE), MTIME_SECS + 30);
+            });
         }
 
         #[test]
         #[should_panic(expected = "tar cf failed")]
         fn tar_dir_fails_on_nonzero_tar_exit() {
-            let working_dir = assert_fs::TempDir::new().unwrap();
-            let archive = working_dir.child("missing.tar").to_path_buf();
-
-            // The directory does not exist, so tar exits nonzero
-            tar_dir(working_dir.child("absent").to_path_buf(), archive);
+            let working_dir = TempDir::new().unwrap();
+            tar_dir(
+                &working_dir.path().join("absent"),
+                &working_dir.path().join("missing.tar"),
+            );
         }
 
         #[test]
         #[should_panic(expected = "tar xf failed")]
         fn untar_archive_fails_on_nonzero_tar_exit() {
-            let working_dir = assert_fs::TempDir::new().unwrap();
-            let archive = working_dir.child("garbage.tar").to_path_buf();
-            let output_dir = assert_fs::TempDir::new().unwrap();
-            std::fs::write(&archive, b"not a tar archive").unwrap();
-
-            untar_archive(archive, output_dir.to_path_buf());
+            let working_dir = TempDir::new().unwrap();
+            let archive = working_dir.path().join("garbage.tar");
+            fs::write(&archive, b"not a tar archive").unwrap();
+            untar_archive(&archive, working_dir.path());
         }
     }
 }
