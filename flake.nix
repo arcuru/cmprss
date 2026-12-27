@@ -347,7 +347,16 @@
             gzip
             lz4
             p7zip
-            snzip
+            # snzip 1.0.5 builds on Apple Silicon (Homebrew ships it there),
+            # but the Nixpkgs recipe only lists Linux. Keep the same reference CLI.
+            (
+              if system == "aarch64-darwin"
+              then
+                snzip.overrideAttrs (old: {
+                  meta = old.meta // {platforms = old.meta.platforms ++ ["aarch64-darwin"];};
+                })
+              else snzip
+            )
             unzip
             xz
             zip
