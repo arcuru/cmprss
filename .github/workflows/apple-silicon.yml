@@ -1,0 +1,43 @@
+name: Apple Silicon
+
+on:
+  schedule:
+    - cron: "37 8 1 * *" # First of each month, UTC
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full commit SHA to test (defaults to the selected ref)
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - name: Check native runner and source revision
+        env:
+          REVISION: ${{ inputs.commit || github.sha }}
+        run: |
+          test "$(uname -m)" = arm64
+          [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]]
+          echo "Testing $REVISION"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+          persist-credentials: false
+      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+        with:
+          github-token: ""
+      - name: Build in the Nix dev shell
+        run: nix develop .# -c just build
+      - name: Check Snappy and tar.sz interoperability with snzip
+        run: nix develop .# -c bin/test.sh snappy tar_sz
+      - name: Run default tests
+        run: nix develop .# -c just test
