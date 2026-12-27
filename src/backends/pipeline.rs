@@ -454,7 +454,7 @@ impl Compressor for Pipeline {
         match container {
             Some(c) => c.list(CmprssInput::Reader(ReadWrapper(chain))),
             None => Err(anyhow!(
-                "{} archives cannot be listed; only container formats (tar, zip) support --list",
+                "{} archives cannot be listed; only container formats support --list",
                 self.format_chain()
             )),
         }
