@@ -10,44 +10,14 @@ permissions:
   contents: read
 
 jobs:
-  # Architecture-independent lints and formatting. Run once on x86_64.
-  lint:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
-      - name: Nix Cache
-        uses: DeterminateSystems/magic-nix-cache-action@84c0677f58dcedf3b91f8223ce36a9ea5b3c84b7 # v15
-
-      - name: Format
-        run: nix build .#fmt
-
-      - name: Format non-Rust
-        run: nix build .#checks.x86_64-linux.treefmt
-
-      - name: Deny (audit + licenses + bans)
-        run: nix build .#deny
-
-      - name: Clippy
-        run: nix build .#clippy
-
-      - name: Build docs
-        run: nix build .#doc
-
-  # Build and test on each supported architecture.
   build:
     name: Build (${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: ubuntu-latest
-            arch: x86_64
-          - runner: ubuntu-24.04-arm
-            arch: aarch64
+        arch: ${{ fromJSON(github.event_name == 'pull_request' && '["aarch64"]' || '["aarch64", "x86_64"]') }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -56,19 +26,11 @@ jobs:
       - name: Nix Cache
         uses: DeterminateSystems/magic-nix-cache-action@84c0677f58dcedf3b91f8223ce36a9ea5b3c84b7 # v15
 
-      - name: Test
-        run: nix build .#test
-
-      - name: Build cmprss
-        run: nix build .#cmprss
+      - name: Lint, build, and test the feature matrix
+        run: nix flake check -L
 
       - name: Build static musl binary
         run: nix build .#cmprss-static
-
-        # Run any nix checks that aren't covered by the above
-        # This should evaluate the nix expression and then do nothing
-      - name: Forgotten checks
-        run: nix flake check
 
   # Run this separately since
   #   1) it uses a separate set of deps, so no shared cache with the other build
