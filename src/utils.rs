@@ -353,13 +353,12 @@ pub trait Compressor: CompressorClone + Send + Sync {
 
     /// List the contents of the archive to stdout.
     ///
-    /// The default implementation bails: only container formats — `tar`,
-    /// `zip`, and pipelines whose innermost layer is one of those — can
-    /// meaningfully enumerate their contents. Stream codecs (gzip, xz, …)
-    /// just compress a single byte stream and have nothing to list.
+    /// The default implementation bails: only container formats and pipelines
+    /// whose innermost layer is a container can meaningfully enumerate contents.
+    /// Stream codecs just compress a single byte stream and have nothing to list.
     fn list(&self, _input: CmprssInput) -> Result {
         anyhow::bail!(
-            "{} archives cannot be listed; only container formats (tar, zip) support --list",
+            "{} archives cannot be listed; only container formats support --list",
             self.name()
         )
     }
