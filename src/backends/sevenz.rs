@@ -1,4 +1,4 @@
-use super::containers::{spool_archive, total_input_bytes};
+use super::containers::{input_progress_bar, spool_archive};
 use crate::progress::{OutputTarget, ProgressArgs, ProgressReader, create_progress_bar};
 use crate::utils::{
     CmprssInput, CmprssOutput, CompressionLevelValidator, Compressor, DefaultCompressionValidator,
@@ -130,12 +130,7 @@ impl Compressor for SevenZ {
     fn compress(&self, input: CmprssInput, output: CmprssOutput) -> Result {
         match output {
             CmprssOutput::Path(ref path) => {
-                let total = match &input {
-                    CmprssInput::Path(paths) => Some(total_input_bytes(paths)),
-                    _ => None,
-                };
-                let bar =
-                    create_progress_bar(total, self.progress_args.progress, OutputTarget::File);
+                let bar = input_progress_bar(&input, self.progress_args.progress);
                 let file = File::create(path)?;
                 self.compress_to_file(input, file, bar.as_ref())?;
                 if let Some(b) = bar {

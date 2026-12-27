@@ -2,9 +2,26 @@
 //!
 //! Single-stream codecs know the total input size up front from file
 //! metadata. Container formats take N paths and recurse into directories, so
-//! they have to pre-walk the input to get a meaningful progress total.
+//! a meaningful progress total requires a separate walk of the input.
 
+use crate::progress::{OutputTarget, ProgressDisplay, create_progress_bar};
+use crate::utils::CmprssInput;
+use indicatif::ProgressBar;
 use std::path::Path;
+
+pub(super) fn input_progress_bar(
+    input: &CmprssInput,
+    progress: ProgressDisplay,
+) -> Option<ProgressBar> {
+    if matches!(progress, ProgressDisplay::Off) {
+        return None;
+    }
+    let total = match input {
+        CmprssInput::Path(paths) => Some(total_input_bytes(paths)),
+        _ => None,
+    };
+    create_progress_bar(total, progress, OutputTarget::File)
+}
 
 /// Spool a non-seekable archive to disk and return it rewound with its byte count.
 #[cfg(any(feature = "zip", feature = "sevenz"))]
