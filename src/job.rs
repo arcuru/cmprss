@@ -201,10 +201,10 @@ pub fn get_job(compressor: Option<Box<dyn Compressor>>, common_args: &CommonArgs
     let (input_paths, output_path) = partition_paths(common_args, io_list, action_hint)?;
     let input = resolve_input(input_paths, common_args)?;
 
-    // Branch 1: user gave us an output path. Resolve compressor + action
-    // using both sides' extensions.
-    if let Some(path) = output_path {
-        let output = CmprssOutput::Path(path);
+    let output = output_path
+        .map(CmprssOutput::Path)
+        .or_else(|| stdout_pipe_usable(common_args).then(|| CmprssOutput::Pipe(std::io::stdout())));
+    if let Some(output) = output {
         let (compressor, action) =
             finalize_with_output(compressor, action_hint, &input, &output, progress_args)?;
         return Ok(Job {
@@ -215,20 +215,7 @@ pub fn get_job(compressor: Option<Box<dyn Compressor>>, common_args: &CommonArgs
         });
     }
 
-    // Branch 2: stdout is a pipe. Same resolution, but the output has no path.
-    if stdout_pipe_usable(common_args) {
-        let output = CmprssOutput::Pipe(std::io::stdout());
-        let (compressor, action) =
-            finalize_with_output(compressor, action_hint, &input, &output, progress_args)?;
-        return Ok(Job {
-            compressor,
-            input,
-            output,
-            action,
-        });
-    }
-
-    // Branch 3: no output path or usable stdout pipe. We must invent a filename,
+    // With no output path or usable stdout pipe, we must invent a filename,
     // which requires the compressor and action up front.
     let (compressor, action) =
         finalize_without_output(compressor, action_hint, &input, progress_args)?;
@@ -236,7 +223,7 @@ pub fn get_job(compressor: Option<Box<dyn Compressor>>, common_args: &CommonArgs
         Action::Compress => compressor.default_compressed_filename(get_input_filename(&input)?),
         Action::Extract => compressor.default_extracted_filename(get_input_filename(&input)?),
         // List short-circuits above; finalize_without_output never returns it.
-        Action::List => unreachable!("List is handled before Branch 3"),
+        Action::List => unreachable!("List is handled before output inference"),
         // Append without a target archive path has nothing to append to;
         // `finalize_without_output` rejects it before reaching here.
         Action::Append => unreachable!("Append requires an existing output path"),
@@ -296,7 +283,7 @@ fn finalize_without_output(
         }
         // List is handled by the short-circuit at the top of get_job and
         // never flows into this helper.
-        Some(Action::List) => unreachable!("List is handled before Branch 3"),
+        Some(Action::List) => unreachable!("List is handled before output inference"),
         None => match compressor {
             Some(c) => {
                 // Compare the compressor's extension against the input's.
@@ -583,14 +570,6 @@ fn guess_from_filenames(
                 let single = backends::compressor_from_str_with_progress(input_ext, progress_args)
                     .unwrap_or(e);
                 Ok((single, Action::Extract))
-            } else if c.name() == e.name() {
-                // Same format on both sides: only meaningful when the output
-                // is a directory (extracting in place).
-                if output.is_dir() {
-                    Ok((e, Action::Extract))
-                } else {
-                    bail!("Could not determine action to take");
-                }
             } else if output.is_dir() {
                 Ok((e, Action::Extract))
             } else {
