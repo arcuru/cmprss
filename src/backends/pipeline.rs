@@ -31,10 +31,8 @@ pub struct Pipeline {
     format_override: Option<String>,
     /// Explicit progress override applied to the codec-only data-copy paths
     /// (compress + extract). When set, takes precedence over the outermost
-    /// codec's per-stage `progress_args()`. CLI codec-only invocations
-    /// (`cmprss gz.xz file`) populate this from the shared `--progress`
-    /// flag; library callers can leave it unset and configure progress per
-    /// stage instead.
+    /// codec's per-stage `progress_args()`. CLI-built stages carry their own
+    /// settings, just like stages configured directly by library callers.
     progress_args: Option<ProgressArgs>,
 }
 
@@ -100,10 +98,8 @@ impl Pipeline {
         Self::with_format(chain, format.to_string()).ok()
     }
 
-    /// Attach a progress configuration to this pipeline. Used by the CLI to
-    /// thread the shared `--progress` / `--chunk-size` flags through to the
-    /// codec-only copy path; if unset, the pipeline falls back to the
-    /// outermost codec's own `progress_args()`.
+    /// Override progress for the multi-stage, codec-only copy path. If unset,
+    /// the pipeline falls back to the outermost codec's own `progress_args()`.
     pub fn with_progress_args(mut self, progress_args: ProgressArgs) -> Self {
         self.progress_args = Some(progress_args);
         self
