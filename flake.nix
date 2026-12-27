@@ -70,7 +70,8 @@
           strictDeps = true;
           nativeBuildInputs = [
             pkgs.pkg-config
-            pkgs.gcc
+            # Keep Darwin's Clang as cc: GCC disables compact unwind at link time.
+            pkgs.stdenv.cc
           ];
         };
 
