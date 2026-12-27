@@ -215,7 +215,9 @@ A script to help create conforming commits is provided in `bin/commit.sh`, or vi
 
 PRs that improve the test coverage are encouraged.
 
-`nix build .#test` runs the default nextest suite. `nix flake check` reuses that build and checks six other feature combinations, including explicit `cli,full`. Run `cargo test --doc` separately to check the library examples.
+`nix build .#test` runs the default nextest suite. `nix flake check` reuses that build and checks six other feature combinations, including explicit `cli,full`. Run `cargo test --doc` separately to check the three `no_run` snippets in `src/lib.rs`; this does not build the binaries in `examples/`. Build those with `cargo build --no-default-features --features gzip,tar --examples`.
+
+For local interoperability tests against external tools, run `just test full` in the Nix development shell; this runs [`bin/test.sh`](bin/test.sh) instead of nextest. To run selected groups, use `bin/test.sh gzip tar_gz`.
 
 Run the public library smoke tests without the CLI using `cargo nextest run --no-default-features --features full --test library`. Replace `full` with `gzip,tar` to test the feature set used in the library example above.
 
