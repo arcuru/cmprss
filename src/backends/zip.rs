@@ -262,38 +262,21 @@ impl Compressor for Zip {
     }
 
     fn list(&self, input: CmprssInput) -> Result {
-        // ZipArchive requires a seekable reader. For non-path inputs we must
-        // buffer into a tempfile first.
         let stdout = io::stdout();
         let mut out = stdout.lock();
-        match input {
+        let file = match input {
             CmprssInput::Path(paths) => {
                 if paths.len() != 1 {
                     bail!("zip listing expects exactly one archive file");
                 }
-                let archive = ZipArchive::new(File::open(&paths[0])?)?;
-                for name in archive.file_names() {
-                    writeln!(out, "{}", name?)?;
-                }
+                File::open(&paths[0])?
             }
-            CmprssInput::Pipe(mut pipe) => {
-                let mut temp = tempfile()?;
-                io::copy(&mut pipe, &mut temp)?;
-                temp.seek(SeekFrom::Start(0))?;
-                let archive = ZipArchive::new(temp)?;
-                for name in archive.file_names() {
-                    writeln!(out, "{}", name?)?;
-                }
-            }
-            CmprssInput::Reader(mut reader) => {
-                let mut temp = tempfile()?;
-                io::copy(&mut reader, &mut temp)?;
-                temp.seek(SeekFrom::Start(0))?;
-                let archive = ZipArchive::new(temp)?;
-                for name in archive.file_names() {
-                    writeln!(out, "{}", name?)?;
-                }
-            }
+            CmprssInput::Pipe(pipe) => spool_archive(pipe)?.0,
+            CmprssInput::Reader(reader) => spool_archive(reader)?.0,
+        };
+        let archive = ZipArchive::new(file)?;
+        for name in archive.file_names() {
+            writeln!(out, "{}", name?)?;
         }
         Ok(())
     }
