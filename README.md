@@ -35,6 +35,8 @@ For Nix users, the repository contains a flake and an overlay. `nix run github:a
 
 A fully static musl-linked binary is also available for Linux: `nix build github:arcuru/cmprss#cmprss-static`
 
+The flake supports Linux (`x86_64-linux` and `aarch64-linux`) and Apple Silicon Macs (`aarch64-darwin`). It no longer targets Intel Macs (`x86_64-darwin`) because nixpkgs 26.11 dropped support for that platform.
+
 ### Shell Completions
 
 The Nix package installs Bash, Fish, and Zsh completions automatically.
