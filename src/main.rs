@@ -1,7 +1,7 @@
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use clap_complete::Shell;
 use cmprss::job::{Action, get_job};
-use cmprss::{CommonArgs, Compressor, Pipeline, Result};
+use cmprss::{CommonArgs, Compressor, Result};
 use std::{ffi::OsString, path::Path};
 
 #[cfg(feature = "brotli")]
@@ -136,21 +136,6 @@ fn check_format_collision(cli: &clap::Command, raw_args: &[OsString], format: &s
     Ok(())
 }
 
-/// If the first positional arg looks like a dotted format string (e.g.
-/// `tar.gz`, `tgz`) and isn't an existing path on disk, remove it from
-/// `io_list` and return the equivalent compressor chain. This gives the
-/// compound formats the same ergonomic treatment as the `tar` subcommand
-/// without cluttering `--help` with every permutation.
-fn take_format_prefix(args: &mut CommonArgs) -> Option<Box<dyn Compressor>> {
-    let first = args.io_list.first()?;
-    if Path::new(first).exists() {
-        return None;
-    }
-    let pipeline = Pipeline::from_format_str(first)?.with_progress_args(args.progress_args);
-    args.io_list.remove(0);
-    Some(Box::new(pipeline))
-}
-
 fn write_completions(shell: Shell) -> Result {
     let mut cmd = CmprssArgs::command();
     clap_complete::generate(shell, &mut cmd, "cmprss", &mut std::io::stdout());
@@ -213,11 +198,7 @@ fn run() -> Result {
         Some(Format::SevenZ(a)) => command(Some(Box::new(SevenZ::new(&a))), &a.common_args),
         Some(Format::Completions { shell }) => write_completions(shell),
         Some(Format::Manpage) => write_manpage(),
-        None => {
-            let mut base_args = args.base_args;
-            let compressor = take_format_prefix(&mut base_args);
-            command(compressor, &base_args)
-        }
+        None => command(None, &args.base_args),
     }
 }
 
@@ -226,6 +207,40 @@ fn main() {
         eprintln!("ERROR(cmprss): {}", e);
         std::process::exit(1);
     });
+}
+
+#[cfg(all(test, feature = "gzip"))]
+#[test]
+fn inferred_outer_layer_uses_cli_progress_settings() {
+    use cmprss::progress::ProgressDisplay;
+
+    let dir = tempfile::tempdir().unwrap();
+    for (input, output, action) in [
+        ("wrap.gz", "wrap.gz.gz", Action::Compress),
+        ("unwrap.gz.gz", "unwrap.gz", Action::Extract),
+    ] {
+        let input = dir.path().join(input);
+        let output = dir.path().join(output);
+        std::fs::write(&input, []).unwrap();
+        let args = CmprssArgs::try_parse_from([
+            "cmprss",
+            "--ignore-pipes",
+            "--progress=off",
+            "--chunk-size=16kib",
+            input.to_str().unwrap(),
+            output.to_str().unwrap(),
+        ])
+        .unwrap();
+        let job = get_job(None, &args.base_args).unwrap();
+        assert_eq!(job.action, action);
+        // Outer-layer inference selects the codec directly, not a pipeline.
+        let progress = job.compressor.progress_args().unwrap();
+        assert!(
+            matches!(progress.progress, ProgressDisplay::Off),
+            "{action:?}: {progress:?}"
+        );
+        assert_eq!(progress.chunk_size.size_in_bytes, 16 * 1024, "{action:?}");
+    }
 }
 
 #[cfg(all(

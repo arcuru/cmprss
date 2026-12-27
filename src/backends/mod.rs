@@ -81,7 +81,7 @@ pub use zstd::Zstd;
 #[cfg(all(feature = "zstd", feature = "cli"))]
 pub use zstd::ZstdArgs;
 
-use crate::utils::Compressor;
+use crate::{progress::ProgressArgs, utils::Compressor};
 
 /// Create a default compressor instance from an extension or name string.
 /// This is the single canonical lookup table for all compressor types.
@@ -89,29 +89,68 @@ use crate::utils::Compressor;
 /// Arms for codecs whose Cargo feature is disabled simply aren't compiled in,
 /// so an unknown-to-this-build codec name returns `None` just like a typo.
 pub fn compressor_from_str(s: &str) -> Option<Box<dyn Compressor>> {
+    compressor_from_str_with_progress(s, ProgressArgs::default())
+}
+
+pub(crate) fn compressor_from_str_with_progress(
+    s: &str,
+    _progress_args: ProgressArgs,
+) -> Option<Box<dyn Compressor>> {
+    // Keep codec defaults (notably compression levels), but configure the
+    // stage itself: it may own the copy/bar even when wrapped in a pipeline.
     match s {
         #[cfg(feature = "tar")]
-        "tar" => Some(Box::<Tar>::default()),
+        "tar" => Some(Box::new(Tar {
+            progress_args: _progress_args,
+        })),
         #[cfg(feature = "gzip")]
-        "gzip" | "gz" => Some(Box::<Gzip>::default()),
+        "gzip" | "gz" => Some(Box::new(Gzip {
+            progress_args: _progress_args,
+            ..Gzip::default()
+        })),
         #[cfg(feature = "xz")]
-        "xz" => Some(Box::<Xz>::default()),
+        "xz" => Some(Box::new(Xz {
+            progress_args: _progress_args,
+            ..Xz::default()
+        })),
         #[cfg(feature = "bzip2")]
-        "bzip2" | "bz2" => Some(Box::<Bzip2>::default()),
+        "bzip2" | "bz2" => Some(Box::new(Bzip2 {
+            progress_args: _progress_args,
+            ..Bzip2::default()
+        })),
         #[cfg(feature = "zip")]
-        "zip" => Some(Box::<Zip>::default()),
+        "zip" => Some(Box::new(Zip {
+            progress_args: _progress_args,
+            ..Zip::default()
+        })),
         #[cfg(feature = "zstd")]
-        "zstd" | "zst" => Some(Box::<Zstd>::default()),
+        "zstd" | "zst" => Some(Box::new(Zstd {
+            progress_args: _progress_args,
+            ..Zstd::default()
+        })),
         #[cfg(feature = "lz4")]
-        "lz4" => Some(Box::<Lz4>::default()),
+        "lz4" => Some(Box::new(Lz4 {
+            progress_args: _progress_args,
+        })),
         #[cfg(feature = "brotli")]
-        "brotli" | "br" => Some(Box::<Brotli>::default()),
+        "brotli" | "br" => Some(Box::new(Brotli {
+            progress_args: _progress_args,
+            ..Brotli::default()
+        })),
         #[cfg(feature = "snappy")]
-        "snappy" | "sz" => Some(Box::<Snappy>::default()),
+        "snappy" | "sz" => Some(Box::new(Snappy {
+            progress_args: _progress_args,
+        })),
         #[cfg(feature = "lzma")]
-        "lzma" => Some(Box::<Lzma>::default()),
+        "lzma" => Some(Box::new(Lzma {
+            progress_args: _progress_args,
+            ..Lzma::default()
+        })),
         #[cfg(feature = "sevenz")]
-        "7z" | "sevenz" => Some(Box::<SevenZ>::default()),
+        "7z" | "sevenz" => Some(Box::new(SevenZ {
+            progress_args: _progress_args,
+            ..SevenZ::default()
+        })),
         _ => None,
     }
 }
@@ -124,17 +163,24 @@ pub fn compressor_from_str(s: &str) -> Option<Box<dyn Compressor>> {
 /// This is the single source of truth for what any archive-like extension
 /// means. Both single extensions and compound shortcuts flow through here.
 pub fn chain_from_ext(ext: &str) -> Option<Vec<Box<dyn Compressor>>> {
-    match ext {
-        #[cfg(all(feature = "tar", feature = "gzip"))]
-        "tgz" => Some(vec![Box::<Tar>::default(), Box::<Gzip>::default()]),
-        #[cfg(all(feature = "tar", feature = "bzip2"))]
-        "tbz" | "tbz2" => Some(vec![Box::<Tar>::default(), Box::<Bzip2>::default()]),
-        #[cfg(all(feature = "tar", feature = "xz"))]
-        "txz" => Some(vec![Box::<Tar>::default(), Box::<Xz>::default()]),
-        #[cfg(all(feature = "tar", feature = "zstd"))]
-        "tzst" => Some(vec![Box::<Tar>::default(), Box::<Zstd>::default()]),
-        _ => compressor_from_str(ext).map(|c| vec![c]),
-    }
+    chain_from_ext_with_progress(ext, ProgressArgs::default())
+}
+
+pub(crate) fn chain_from_ext_with_progress(
+    ext: &str,
+    progress_args: ProgressArgs,
+) -> Option<Vec<Box<dyn Compressor>>> {
+    let outer = match ext {
+        "tgz" => "gz",
+        "tbz" | "tbz2" => "bz2",
+        "txz" => "xz",
+        "tzst" => "zst",
+        _ => return compressor_from_str_with_progress(ext, progress_args).map(|c| vec![c]),
+    };
+    Some(vec![
+        compressor_from_str_with_progress("tar", progress_args)?,
+        compressor_from_str_with_progress(outer, progress_args)?,
+    ])
 }
 
 /// Resolve a dotted format string (e.g. `tar.gz`, `tgz`, `xz`) into a
@@ -142,9 +188,16 @@ pub fn chain_from_ext(ext: &str) -> Option<Vec<Box<dyn Compressor>>> {
 /// `chain_from_ext` and concatenated in order. Returns `None` if any
 /// segment isn't a known codec or shortcut.
 pub fn chain_from_format_str(s: &str) -> Option<Vec<Box<dyn Compressor>>> {
+    chain_from_format_str_with_progress(s, ProgressArgs::default())
+}
+
+pub(crate) fn chain_from_format_str_with_progress(
+    s: &str,
+    progress_args: ProgressArgs,
+) -> Option<Vec<Box<dyn Compressor>>> {
     let mut chain = Vec::new();
     for part in s.split('.') {
-        chain.extend(chain_from_ext(part)?);
+        chain.extend(chain_from_ext_with_progress(part, progress_args)?);
     }
     if chain.is_empty() { None } else { Some(chain) }
 }
